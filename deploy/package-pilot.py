@@ -1,4 +1,4 @@
-"""Build the Windows pilot ZIP from a committed source revision and its prebuilt UI."""
+"""Build the Windows pilot ZIP from a committed source revision and a matching rebuilt UI."""
 
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ import json
 import os
 import shutil
 import subprocess
-import tempfile
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
