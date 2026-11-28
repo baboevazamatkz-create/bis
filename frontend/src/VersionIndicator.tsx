@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import './VersionIndicator.css';
 
 type Build = { sha: string | null; built_at: string | null; release: string | null; dirty: boolean | null };
@@ -21,6 +21,15 @@ const display = (value: string | null) => value || 'неизвестно';
 const changes = (value: boolean | null) => value === null ? 'неизвестно' : value ? 'есть' : 'нет';
 
 export default function VersionIndicator() {
+  const footer = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const element = footer.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => document.documentElement.style.setProperty(
+      '--bis-version-height', element.getBoundingClientRect().height + 'px'));
+    observer.observe(element);
+    return () => { observer.disconnect(); document.documentElement.style.removeProperty('--bis-version-height'); };
+  }, []);
   const [backend, setBackend] = useState<Build>(unknown);
   const [status, setStatus] = useState('');
   const [fetchError, setFetchError] = useState(false);
@@ -63,7 +72,7 @@ export default function VersionIndicator() {
       setStatus('Скопировано');
     } catch { setStatus('Не удалось скопировать. Выделите сведения ниже.'); }
   }
-  return <footer className="version-footer">
+  return <footer ref={footer} className="version-footer">
     {mismatch && <span className="version-warning" role="status">Версии интерфейса и сервера различаются. Обновите страницу</span>}
     <details className="version-details">
       <summary title="Версии запущенного интерфейса и сервера">

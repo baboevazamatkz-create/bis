@@ -35,5 +35,9 @@
 .version-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; user-select: text; }
 .version-panel button { margin-right: 10px; }
 
-.main { padding-bottom: 48px; }
-@media (max-width: 900px) { .version-footer { left: 0; } }
+.main { padding-bottom: var(--bis-version-height, 32px); }
+.page-chat { height: calc(100dvh - 70px - var(--bis-version-height, 32px)); }
+@media (max-width: 900px) {
+  .version-footer { left: 0; }
+  .page-chat { height: calc(100dvh - 62px - var(--bis-version-height, 32px)); }
+}

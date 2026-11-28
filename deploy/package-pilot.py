@@ -77,6 +77,9 @@ def main() -> None:
     output.mkdir(parents=True, exist_ok=True)
     target = output / "BIS-Pilot-Windows.zip"
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("Install-BIS.cmd",
+            b'@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass '
+            b'-File "%~dp0bis-install\\INSTALL-WINDOWS.ps1"\r\npause\r\n')
         for name, content in sorted(files.items()):
             archive.writestr(f"bis-install/{name}", content)
     with zipfile.ZipFile(target) as archive:
