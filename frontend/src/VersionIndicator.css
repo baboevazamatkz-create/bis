@@ -1,0 +1,39 @@
+.version-footer {
+  position: fixed;
+  bottom: 0;
+  left: 240px;
+  right: 0;
+  z-index: 35;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px 16px;
+  padding: 5px 18px;
+  font-size: 12px;
+  flex-shrink: 0;
+  border-top: 1px solid var(--border, #cbd5e1);
+  background: var(--panel, #fff);
+  color: var(--muted, #64748b);
+}
+.version-details summary { cursor: pointer; }
+.version-warning { color: #ad4d05; }
+.version-panel {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  right: 12px;
+  z-index: 60;
+  max-width: calc(100vw - 24px);
+  width: 470px;
+  padding: 14px;
+  border: 1px solid var(--border, #cbd5e1);
+  border-radius: 10px;
+  background: var(--panel, #fff);
+  color: var(--text, #18212f);
+  box-shadow: 0 8px 30px #0002;
+}
+.version-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; user-select: text; }
+.version-panel button { margin-right: 10px; }
+
+.main { padding-bottom: 48px; }
+@media (max-width: 900px) { .version-footer { left: 0; } }

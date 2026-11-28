@@ -58,3 +58,9 @@ ignore = ["B008", "E501"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.hatch.build.hooks.custom]
+path = "hatch_build.py"
+
+[tool.hatch.build.targets.sdist]
+include = ["bis", "pyproject.toml", "hatch_build.py", "build_metadata.py", "alembic.ini"]

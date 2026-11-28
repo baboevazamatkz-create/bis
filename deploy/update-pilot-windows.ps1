@@ -47,6 +47,10 @@ foreach ($File in @('backend\pyproject.toml', 'deploy\web\index.html')) {
 $App = Join-Path $BisRoot ('releases\pto_' + $SourceCommit.Substring(0, 12))
 New-Item -ItemType Directory $App -Force | Out-Null
 foreach ($Name in @('backend', 'deploy', 'docs', 'README.md')) { Copy-Item (Join-Path $Source $Name) $App -Recurse -Force }
+# Bind identity to the downloaded commit and its actual Python source.
+$BuildIdentity = @{ sha = $SourceCommit; built_at = [DateTime]::UtcNow.ToString('o');
+    release = ('pto_' + $SourceCommit.Substring(0, 12)); dirty = $false } | ConvertTo-Json
+[IO.File]::WriteAllText((Join-Path $App 'backend\bis\_build.json'), $BuildIdentity, (New-Object Text.UTF8Encoding $false))
 Write-Host '2/3 Updating the application and required dependencies...'
 & $Python -m pip install --upgrade (Join-Path $App 'backend')
 if ($LASTEXITCODE -ne 0) { throw 'Package update failed. Keep the error above. Settings and database were preserved.' }

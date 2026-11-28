@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import io
 import json
+import os
+import shutil
 import subprocess
+import tempfile
 import sys
 import zipfile
 from pathlib import Path
@@ -22,6 +26,32 @@ def main() -> None:
         names = [name for name in archive.namelist() if not name.endswith("/")]
         check_files(names, archive.read)
         files = {name: archive.read(name) for name in names}
+    # Build from the exported commit, never from an unrelated prebuilt deploy/web.
+    built_at = dt.datetime.now(dt.UTC).isoformat()
+    identity = {"sha": commit, "built_at": built_at, "release": f"pto_{commit[:12]}", "dirty": False}
+    files["backend/bis/_build.json"] = (json.dumps(identity) + "\n").encode()
+    with tempfile.TemporaryDirectory(prefix="bis-frontend-build-") as directory:
+        root = Path(directory)
+        for name, data in files.items():
+            if name.startswith("frontend/"):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+        metadata_file = root / "build-metadata.json"
+        metadata_file.write_text(json.dumps(identity), encoding="utf-8")
+        env = {**os.environ, "BIS_BUILD_METADATA_FILE": str(metadata_file)}
+        npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
+        if not npm:
+            raise SystemExit("Node.js and npm are required to package the matching frontend.")
+        frontend = root / "frontend"
+        subprocess.run([npm, "ci", "--no-audit", "--no-fund"], cwd=frontend, env=env, check=True)
+        subprocess.run([npm, "run", "build"], cwd=frontend, env=env, check=True)
+        files = {name: data for name, data in files.items() if not name.startswith("deploy/web/")}
+        for path in (frontend / "dist").rglob("*"):
+            if path.is_file():
+                files["deploy/web/" + path.relative_to(frontend / "dist").as_posix()] = path.read_bytes()
+    if json.loads(files["deploy/web/build-info.json"]) != identity:
+        raise SystemExit("Frontend provenance does not match the packaged source.")
     files["INSTALL-WINDOWS.ps1"] = files["deploy/pilot/INSTALL-WINDOWS.ps1"]
     files["FIRST-START.md"] = files["docs/PILOT_WINDOWS.md"]
     files["INSTALL.cmd"] = (
@@ -31,6 +61,10 @@ def main() -> None:
     manifest = {
         "release_id": f"pto_{commit[:12]}",
         "source_commit": commit,
+        "built_at": built_at,
+        "dirty": False,
+        "backend": identity,
+        "frontend": identity,
         "latest_migration": "0008_project_readings",
         "frontend_prebuilt": True,
         "python_auto_install": True,
