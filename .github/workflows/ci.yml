@@ -16,9 +16,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - run: python deploy/check_repository_files.py
       - run: python -m unittest discover -s deploy -p test_repository_files.py
       - run: python deploy/package-pilot.py "$RUNNER_TEMP/bis-package-check"
+      - run: python deploy/verify_package_identity.py "$RUNNER_TEMP/bis-package-check/BIS-Pilot-Windows.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: version-package-check
+          path: ${{ runner.temp }}/bis-package-check/BIS-Pilot-Windows.zip
+          retention-days: 2
 
   backend:
     runs-on: ubuntu-latest
@@ -75,6 +84,21 @@ jobs:
         run: pytest tests
       - run: ruff check bis tests guard_tests scripts/provision_test_database.py
         if: ${{ !cancelled() }}
+
+  windows-package-version:
+    needs: repository_files
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: version-package-check
+          path: ${{ runner.temp }}/bis-package-check
+      - shell: pwsh
+        run: ./deploy/test-package-update-windows.ps1 -Archive "$env:RUNNER_TEMP/bis-package-check/BIS-Pilot-Windows.zip"
 
   windows-pilot-startup:
     runs-on: windows-latest

@@ -10,8 +10,10 @@ function validBuild(value: unknown): Build {
   const data = value as Partial<Build>;
   return {
     sha: typeof data.sha === 'string' && /^[0-9a-f]{40}$/i.test(data.sha) ? data.sha.toLowerCase() : null,
-    built_at: typeof data.built_at === 'string' && !Number.isNaN(Date.parse(data.built_at)) ? data.built_at : null,
-    release: typeof data.release === 'string' && data.release.length <= 120 ? data.release : null,
+    built_at: typeof data.built_at === 'string' && /T.*(?:Z|[+-]\d{2}:\d{2})$/.test(data.built_at)
+      && !Number.isNaN(Date.parse(data.built_at)) ? new Date(data.built_at).toISOString() : null,
+    release: typeof data.release === 'string' && data.release.length <= 120
+      && !/[\x00-\x1f\\/]/.test(data.release) ? data.release : null,
     dirty: typeof data.dirty === 'boolean' ? data.dirty : null,
   };
 }
@@ -35,14 +37,16 @@ export default function VersionIndicator() {
   const [fetchError, setFetchError] = useState(false);
   const mismatch = !!frontend.sha && !!backend.sha && frontend.sha !== backend.sha;
   useEffect(() => {
+    let active = true;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 10000);
     void fetch('/api/version', { cache: 'no-store', signal: controller.signal, credentials: 'same-origin' })
       .then(async response => {
         if (!response.ok) throw new Error('version');
-        setBackend(validBuild(await response.json()));
-      }).catch(() => setFetchError(true)).finally(() => clearTimeout(timeout));
-    return () => { controller.abort(); clearTimeout(timeout); };
+        const build = validBuild(await response.json());
+        if (active) { setBackend(build); setFetchError(false); }
+      }).catch(() => { if (active) setFetchError(true); }).finally(() => clearTimeout(timeout));
+    return () => { active = false; controller.abort(); clearTimeout(timeout); };
   }, []);
   const diagnostics = [
     'BIS',

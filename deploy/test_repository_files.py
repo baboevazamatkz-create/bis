@@ -28,7 +28,10 @@ class RepositoryFileTests(unittest.TestCase):
                 shutil.copyfile(script, target)
         self.write(".gitignore", b"outputs/\n.env*\n")
         self.write("deploy/.env.example", b"BIS_SECRET_KEY=replace-on-deploy\n")
-        self.write("deploy/web/index.html", b"<!doctype html>")
+        self.write("deploy/web/index.html", b"<!doctype html>old-prebuilt")
+        self.write("frontend/package.json", b'{"name":"bis-package-fixture","version":"1.0.0","scripts":{"build":"node build.cjs"}}')
+        self.write("frontend/package-lock.json", b'{"name":"bis-package-fixture","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"bis-package-fixture","version":"1.0.0"}}}')
+        self.write("frontend/build.cjs", b"const fs = require('node:fs'); const metadata = fs.readFileSync(process.env.BIS_BUILD_METADATA_FILE); fs.mkdirSync('dist'); fs.writeFileSync('dist/build-info.json', metadata); fs.writeFileSync('dist/index.html', '<!doctype html>rebuilt');")
         self.write("backend/bis/demo/demo_contract.txt", b"Synthetic example.")
         self.write("docs/PILOT_WINDOWS.md", b"# Pilot")
         self.write("deploy/pilot/INSTALL-WINDOWS.ps1", b"# Installer")
@@ -158,6 +161,10 @@ class RepositoryFileTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         with zipfile.ZipFile(self.archive) as archive:
             self.assertIsNone(archive.testzip())
+            self.assertIn("Install-BIS.cmd", archive.namelist())
+            self.assertEqual(archive.read("bis-install/deploy/web/index.html"), b"<!doctype html>rebuilt")
+            frontend = json.loads(archive.read("bis-install/deploy/web/build-info.json"))
+            self.assertEqual(frontend, json.loads(archive.read("bis-install/backend/bis/_build.json")))
             for path in (
                 "deploy/.env.example",
                 "deploy/web/index.html",

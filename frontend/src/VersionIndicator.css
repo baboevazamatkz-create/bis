@@ -25,6 +25,8 @@
   z-index: 60;
   max-width: calc(100vw - 24px);
   width: 470px;
+  max-height: calc(100dvh - var(--bis-version-height, 32px) - 16px);
+  overflow: auto;
   padding: 14px;
   border: 1px solid var(--border, #cbd5e1);
   border-radius: 10px;
@@ -35,9 +37,10 @@
 .version-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; user-select: text; }
 .version-panel button { margin-right: 10px; }
 
-.main { padding-bottom: var(--bis-version-height, 32px); }
-.page-chat { height: calc(100dvh - 70px - var(--bis-version-height, 32px)); }
-@media (max-width: 900px) {
+.layout .main { padding-bottom: var(--bis-version-height, 32px); }
+.main .page-chat { height: calc(100dvh - 70px - var(--bis-version-height, 32px)); }
+@media (min-width: 961px) and (max-width: 1200px) { .version-footer { left: 218px; } }
+@media (max-width: 960px) {
   .version-footer { left: 0; }
-  .page-chat { height: calc(100dvh - 62px - var(--bis-version-height, 32px)); }
+  .main .page-chat { height: calc(100dvh - 62px - var(--bis-version-height, 32px)); }
 }
