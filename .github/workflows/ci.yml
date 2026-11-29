@@ -128,3 +128,41 @@ jobs:
       - run: npm ci
       - run: node --test build-info.test.mjs
       - run: npm run build
+
+  pilot-release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/pilot-readiness'
+    needs: [repository_files, backend, frontend, windows-pilot-startup, windows-package-version]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: version-package-check
+          path: package
+      - name: Verify packaged commit and publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib, json, os, pathlib, zipfile
+          archive = pathlib.Path('package/BIS-Pilot-Windows.zip')
+          with zipfile.ZipFile(archive) as bundle:
+              metadata = json.loads(bundle.read('bis-install/RELEASE.json'))
+              assert metadata['source_commit'] == os.environ['RELEASE_SHA']
+              assert metadata['backend']['sha'] == metadata['frontend']['sha'] == os.environ['RELEASE_SHA']
+              assert metadata['dirty'] is False
+          archive.with_suffix('.zip.sha256').write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n')
+          PY
+          tag="pilot-${RELEASE_SHA:0:12}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists; preserving published assets."
+          else
+            gh release create "$tag" package/BIS-Pilot-Windows.zip package/BIS-Pilot-Windows.zip.sha256 \
+              --target "$RELEASE_SHA" --prerelease --title "BIS Pilot ${RELEASE_SHA:0:8}" \
+              --notes "Commit: $RELEASE_SHA. Close BIS, extract the ZIP and run Update-BIS.cmd to preserve the database and settings. Install-BIS.cmd is for installation."
+          fi
