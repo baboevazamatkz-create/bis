@@ -33,3 +33,8 @@
   .doc-form-grid { grid-template-columns: minmax(0, 1fr); }
   .doc-form-sheet { max-height: 24rem; }
 }
+
+.doc-form-word-pages { max-height: 75vh; overflow: auto; background: #e8e8e8; border: 1px solid var(--border); }
+.doc-form-word-pages .docx-wrapper { background: transparent; padding: 12px; }
+.doc-form-word-pages .docx { margin: 0 auto 12px; box-shadow: 0 2px 12px #0003; }
+.doc-form-word-pages .doc-form-marker { background: #ffe58a; color: #172026; padding: 0; border: 1px solid #c88700; }

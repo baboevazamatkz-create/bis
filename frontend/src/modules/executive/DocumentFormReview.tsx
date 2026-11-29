@@ -89,6 +89,76 @@ function SourceEvidence({ source, onOpen }: { source: Candidate; onOpen: (source
   </div>;
 }
 
+function WordPreview({ formId, mapping, selected, onSelect }: {
+  formId: string; mapping: PreparedForm; selected: string | null; onSelect: (target: string) => void;
+}) {
+  const host = useRef<HTMLDivElement>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const element = host.current;
+    if (!element) return;
+    let active = true;
+    const controller = new AbortController();
+    void (async () => {
+      const [{ blob }, { renderAsync }] = await Promise.all([
+        fetchFile(`/libraries/versions/${formId}/file`, { signal: controller.signal }), import('docx-preview'),
+      ]);
+      if (!active) return;
+      await renderAsync(blob, element, undefined, { breakPages: true, renderHeaders: true, renderFooters: true });
+      if (!active) return;
+      const paragraphs = Array.from(element.querySelectorAll('p'));
+      const used = new Map<string, HTMLElement>();
+      const positions = new Map<string, { target: string; start: number; end: number }[]>();
+      for (const target of Object.keys(mapping.targets)) {
+        const [index, start, end] = target.split(':').map(Number);
+        if (![index, start, end].every(Number.isFinite)) continue;
+        const anchor = mapping.targets[target];
+        const key = `${index}:${anchor}`;
+        let paragraph = used.get(key);
+        if (!paragraph) {
+          const candidates = paragraphs.filter((p) => p.textContent === anchor);
+          if (candidates.length === 1) { paragraph = candidates[0]; used.set(key, paragraph); }
+        }
+        if (!paragraph) continue;
+        const spans = positions.get(key) ?? [];
+        spans.push({ target, start, end }); positions.set(key, spans);
+      }
+      for (const [key, spans] of positions) {
+        const paragraph = used.get(key);
+        if (!paragraph) continue;
+        for (const { target, start, end } of spans.sort((a, b) => b.start - a.start)) {
+          const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+          let node = walker.nextNode(), offset = 0;
+          let first: Text | null = null, last: Text | null = null, from = 0, to = 0;
+          while (node) {
+            const length = node.textContent?.length ?? 0;
+            if (!first && start >= offset && start < offset + length) { first = node as Text; from = start - offset; }
+            if (first && end <= offset + length) { last = node as Text; to = end - offset; break; }
+            offset += length; node = walker.nextNode();
+          }
+          if (!first || !last) continue;
+          const range = document.createRange(); range.setStart(first, from); range.setEnd(last, to);
+          const marker = document.createElement('button');
+          marker.type = 'button'; marker.className = 'doc-form-marker mapped';
+          marker.dataset.target = target; marker.title = sourcePosition(mapping, target);
+          marker.onclick = () => onSelect(target);
+          marker.appendChild(range.extractContents()); range.insertNode(marker);
+        }
+      }
+    })().catch((failure: Error) => { if (active) setError(failure.message); });
+    return () => { active = false; controller.abort(); element.replaceChildren(); };
+  }, [formId, mapping.targets]);
+  useEffect(() => {
+    host.current?.querySelectorAll<HTMLButtonElement>('[data-target]').forEach((button) =>
+      button.classList.toggle('selected', button.dataset.target === selected));
+  }, [selected]);
+  return <section className="doc-form-preview" aria-label="Предпросмотр страниц DOCX">
+    <p className="small muted">Предпросмотр страниц DOCX. Нажмите на выделенное место для проверки привязки. Повторяющиеся подписи проверяйте в списке мест ниже; окончательный вид — в скачанном пробном DOCX.</p>
+    {error && <p className="small text-bad">Предпросмотр Word недоступен: {error}</p>}
+    <div ref={host} className="doc-form-word-pages" />
+  </section>;
+}
+
 function DocumentLayout({ mapping, selected, onSelect }: {
   mapping: PreparedForm; selected: string | null; onSelect: (target: string) => void;
 }) {
@@ -352,7 +422,12 @@ export default function DocumentFormReview({ form, canPreview, onClose, onApprov
       {conflicts.length > 0 && `Нужно указать значение — ${conflicts.map(([, field]) => mapping.fields?.[field.field] ?? field.field).join(', ')}.`}
     </p>}
     {mapping.fields && <div className={mapping.layout ? 'doc-form-grid' : undefined}>
-      <DocumentLayout mapping={mapping} selected={selected} onSelect={selectTarget} />
+      {docxReview && mapping.example ? <div className="doc-form-preview">
+        <WordPreview formId={form.id} mapping={mapping} selected={selected} onSelect={selectTarget} />
+        <details open><summary>Все найденные места в виде схемы</summary>
+          <DocumentLayout mapping={mapping} selected={selected} onSelect={selectTarget} />
+        </details>
+      </div> : <DocumentLayout mapping={mapping} selected={selected} onSelect={selectTarget} />}
       <div className="doc-form-controls">
         <label className="field">
           <span>Место заполнения</span>

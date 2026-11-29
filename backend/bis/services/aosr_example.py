@@ -3,7 +3,6 @@ import re
 from io import BytesIO
 from zipfile import ZipFile
 
-from docx.oxml import parse_xml
 from docx.oxml.ns import qn
 
 _ACT = r'(?:аоср|акт(?:\s+(?:аоср|освидетельствования\s+скрытых\s+работ))?)'
@@ -18,20 +17,14 @@ _SEPARATOR = re.compile(r'(?:\s*[:：]\s*|\s*\t+\s*|\s+[–—-]\s+)')
 
 
 def check_source(data):
-    # Retained body text is visible in the proof. Word's hidden annotations are not.
-    hidden = tuple(qn(f'w:{name}') for name in (
-        'ins', 'del', 'moveFrom', 'moveTo', 'txbxContent', 'vanish', 'sdt', 'dataBinding', 'docVars',
-    ))
+    """Accept working Word examples with annotations and embedded material.
+
+    The trial form workflow maps visible paragraph values; the user reviews the
+    result and original Word file before approval. Keep only a ZIP integrity gate.
+    """
     with ZipFile(BytesIO(data)) as archive:
-        for part in archive.namelist():
-            if part == 'docProps/custom.xml':
-                raise ValueError('Уберите пользовательские свойства Word из копии примера')
-            if part.startswith(('word/comments', 'word/embeddings/', 'word/footnotes', 'word/endnotes')):
-                raise ValueError('Сохраните копию примера без комментариев, сносок и внедрённых файлов')
-            if re.fullmatch(r'word/(?:document|settings|header\d+|footer\d+)\.xml', part):
-                root = parse_xml(archive.read(part))
-                if next(root.iter(*hidden), None) is not None:
-                    raise ValueError('Примите исправления и уберите скрытый текст, переменные и элементы управления Word из примера')
+        if archive.testzip() is not None or 'word/document.xml' not in archive.namelist():
+            raise ValueError('Повреждённый файл DOCX')
 
 
 def _label_key(text):
