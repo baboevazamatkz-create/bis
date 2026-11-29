@@ -185,6 +185,19 @@ class RepositoryFileTests(unittest.TestCase):
             )
         )
 
+    def test_fresh_package_cannot_target_the_update_launcher(self):
+        self.write("docs/PILOT_WINDOWS_FRESH.md", b"# Fresh install")
+        self.git("add", "docs/PILOT_WINDOWS_FRESH.md")
+        self.commit()
+        result = self.script("package-pilot.py", str(self.output), "--fresh")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with zipfile.ZipFile(self.output / "BIS-Pilot-Windows-Fresh.zip") as archive:
+            self.assertIn("Install-BIS.cmd", archive.namelist())
+            self.assertNotIn("Update-BIS.cmd", archive.namelist())
+            self.assertIn(b"-Fresh", archive.read("Install-BIS.cmd"))
+            self.assertIn(b"-Fresh", archive.read("bis-install/INSTALL.cmd"))
+            self.assertEqual(json.loads(archive.read("bis-install/RELEASE.json"))["install_mode"], "fresh")
+
 
 if __name__ == "__main__":
     unittest.main()

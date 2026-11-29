@@ -17,13 +17,19 @@ def main():
         with ZipFile(archive) as bundle:
             assert bundle.testzip() is None, "ZIP integrity"
             assert "Install-BIS.cmd" in bundle.namelist(), "Root launcher"
-            assert "Update-BIS.cmd" in bundle.namelist(), "Root update launcher"
             for name in bundle.namelist():
                 path = Path(name)
                 assert not path.is_absolute() and ".." not in path.parts, "Unsafe packaged path"
             bundle.extractall(root)
         source = root / "bis-install"
         release = json.loads((source / "RELEASE.json").read_text())
+        with ZipFile(archive) as bundle:
+            if release.get("install_mode") == "fresh":
+                assert "Update-BIS.cmd" not in bundle.namelist(), "Fresh ZIP must not update an existing installation"
+                assert b"-Fresh" in bundle.read("Install-BIS.cmd"), "Root fresh launcher"
+                assert b"-Fresh" in (source / "INSTALL.cmd").read_bytes(), "Fresh launcher"
+            else:
+                assert "Update-BIS.cmd" in bundle.namelist(), "Root update launcher"
         identity = release["backend"]
         frontend = json.loads((source / "deploy/web/build-info.json").read_text())
         assert frontend == identity == release["frontend"], "Different frontend/backend identities"
