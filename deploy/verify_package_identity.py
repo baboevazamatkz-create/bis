@@ -17,6 +17,7 @@ def main():
         with ZipFile(archive) as bundle:
             assert bundle.testzip() is None, "ZIP integrity"
             assert "Install-BIS.cmd" in bundle.namelist(), "Root launcher"
+            assert "Update-BIS.cmd" in bundle.namelist(), "Root update launcher"
             for name in bundle.namelist():
                 path = Path(name)
                 assert not path.is_absolute() and ".." not in path.parts, "Unsafe packaged path"

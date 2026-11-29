@@ -67,6 +67,14 @@ if ($PackageDirectory) {
     if ($Directories.Count -ne 1) { throw 'Unexpected source archive structure.' }
     $Source = $Directories[0].FullName
     if ($Source -notmatch [regex]::Escape($SourceCommit)) { throw 'Downloaded archive does not match the resolved commit.' }
+    $FrontendIdentityPath = Join-Path $Source 'deploy\web\build-info.json'
+    if (-not (Test-Path -LiteralPath $FrontendIdentityPath)) {
+        throw 'The online source has no versioned frontend. Download the BIS Windows ZIP and update with -PackageDirectory. No installation data were changed.'
+    }
+    $FrontendIdentity = Get-Content -LiteralPath $FrontendIdentityPath -Raw | ConvertFrom-Json
+    if ($FrontendIdentity.sha -ne $SourceCommit -or $FrontendIdentity.dirty -ne $false) {
+        throw 'The online frontend does not match this commit. Use the BIS Windows ZIP with -PackageDirectory. No installation data were changed.'
+    }
 }
 foreach ($File in @('backend\pyproject.toml', 'deploy\web\index.html')) {
     if (-not (Test-Path (Join-Path $Source $File))) { throw "Incomplete source archive: $File" }

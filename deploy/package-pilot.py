@@ -80,6 +80,10 @@ def main() -> None:
         archive.writestr("Install-BIS.cmd",
             b'@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass '
             b'-File "%~dp0bis-install\\INSTALL-WINDOWS.ps1"\r\npause\r\n')
+        archive.writestr("Update-BIS.cmd",
+            b'@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass '
+            b'-File "%~dp0bis-install\\deploy\\update-pilot-windows.ps1" '
+            b'-PackageDirectory "%~dp0bis-install"\r\npause\r\n')
         for name, content in sorted(files.items()):
             archive.writestr(f"bis-install/{name}", content)
     with zipfile.ZipFile(target) as archive:

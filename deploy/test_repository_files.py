@@ -162,6 +162,7 @@ class RepositoryFileTests(unittest.TestCase):
         with zipfile.ZipFile(self.archive) as archive:
             self.assertIsNone(archive.testzip())
             self.assertIn("Install-BIS.cmd", archive.namelist())
+            self.assertIn("Update-BIS.cmd", archive.namelist())
             self.assertEqual(archive.read("bis-install/deploy/web/index.html"), b"<!doctype html>rebuilt")
             frontend = json.loads(archive.read("bis-install/deploy/web/build-info.json"))
             self.assertEqual(frontend, json.loads(archive.read("bis-install/backend/bis/_build.json")))
