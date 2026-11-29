@@ -116,8 +116,8 @@ function WordPreview({ formId, mapping, selected, onSelect }: {
         const key = `${index}:${anchor}`;
         let paragraph = used.get(key);
         if (!paragraph) {
-          paragraph = paragraphs.find((p) => !Array.from(used.values()).includes(p) && p.textContent === anchor);
-          if (paragraph) used.set(key, paragraph);
+          const candidates = paragraphs.filter((p) => p.textContent === anchor);
+          if (candidates.length === 1) { paragraph = candidates[0]; used.set(key, paragraph); }
         }
         if (!paragraph) continue;
         const spans = positions.get(key) ?? [];
@@ -153,7 +153,7 @@ function WordPreview({ formId, mapping, selected, onSelect }: {
       button.classList.toggle('selected', button.dataset.target === selected));
   }, [selected]);
   return <section className="doc-form-preview" aria-label="Предпросмотр страниц DOCX">
-    <p className="small muted">Предпросмотр страниц DOCX. Нажмите на выделенное место для проверки привязки; окончательный вид проверьте в скачанном пробном файле.</p>
+    <p className="small muted">Предпросмотр страниц DOCX. Нажмите на выделенное место для проверки привязки. Повторяющиеся подписи проверяйте в списке мест ниже; окончательный вид — в скачанном пробном DOCX.</p>
     {error && <p className="small text-bad">Предпросмотр Word недоступен: {error}</p>}
     <div ref={host} className="doc-form-word-pages" />
   </section>;
@@ -422,9 +422,9 @@ export default function DocumentFormReview({ form, canPreview, onClose, onApprov
       {conflicts.length > 0 && `Нужно указать значение — ${conflicts.map(([, field]) => mapping.fields?.[field.field] ?? field.field).join(', ')}.`}
     </p>}
     {mapping.fields && <div className={mapping.layout ? 'doc-form-grid' : undefined}>
-      {docxReview ? <div className="doc-form-preview">
+      {docxReview && mapping.example ? <div className="doc-form-preview">
         <WordPreview formId={form.id} mapping={mapping} selected={selected} onSelect={selectTarget} />
-        <details><summary>Все найденные места в виде схемы</summary>
+        <details open><summary>Все найденные места в виде схемы</summary>
           <DocumentLayout mapping={mapping} selected={selected} onSelect={selectTarget} />
         </details>
       </div> : <DocumentLayout mapping={mapping} selected={selected} onSelect={selectTarget} />}
