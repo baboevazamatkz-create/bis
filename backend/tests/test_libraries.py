@@ -816,18 +816,36 @@ def test_filled_example_does_not_guess_bare_number_or_adjacent_labeled_value():
 
 
 @pytest.mark.parametrize("content_control", [False, True])
-def test_filled_example_rejects_hidden_text(content_control):
+def test_filled_example_accepts_working_docx_with_annotations(content_control):
     from docx.oxml import OxmlElement
 
     doc = Word()
+    doc.add_paragraph("Начало работ: 01.02.2024")
     if content_control:
         doc.element.body.insert(0, OxmlElement("w:sdt"))
     else:
         doc.add_paragraph().add_run("Скрытые реквизиты").font.hidden = True
     source = io.BytesIO()
     doc.save(source)
-    with pytest.raises(ValueError, match="скрытый текст"):
-        forms.prepare_aosr_example(source.getvalue(), "Готовый акт.docx")
+    mapping, _, _ = forms.prepare_aosr_example(source.getvalue(), "Готовый акт.docx")
+    assert any(entry.field == "work_start" for entry in mapping.entries)
+
+
+def test_filled_example_accepts_comment_footnote_and_embedded_part():
+    doc = Word()
+    doc.add_paragraph("Начало работ: 01.02.2024")
+    original = io.BytesIO()
+    doc.save(original)
+    annotated = io.BytesIO()
+    with ZipFile(io.BytesIO(original.getvalue())) as source, ZipFile(annotated, 'w') as target:
+        for part in source.infolist():
+            target.writestr(part, source.read(part.filename))
+        target.writestr('word/comments.xml', '<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>')
+        target.writestr('word/footnotes.xml', '<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>')
+        target.writestr('word/embeddings/example.bin', b'attachment')
+    mapping, _, places = forms.prepare_aosr_example(annotated.getvalue(), 'example.docx')
+    assert any(entry.field == 'work_start' for entry in mapping.entries)
+    assert places
 
 
 def _aosr_precision_doc(scenario, *, ambiguous=False):

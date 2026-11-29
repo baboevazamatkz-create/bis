@@ -165,6 +165,32 @@ def test_project_pdf_falls_back_when_layout_extractor_fails(monkeypatch):
     assert get_page(0)['physical_page'] == 1 and get_page(0)['origin'] == 'pdf_native'
 
 
+def test_project_pdf_extracts_only_requested_page(monkeypatch):
+    from pypdf._page import PageObject
+    from reportlab.pdfgen import canvas
+
+    from bis.services.project_reading import page_source
+
+    buffer = io.BytesIO()
+    pdf = canvas.Canvas(buffer)
+    for number in range(3):
+        pdf.drawString(36, 750, f'Project sheet {number}. Section 123. Cable installation instructions.')
+        pdf.showPage()
+    pdf.save()
+    calls = []
+    original = PageObject.extract_text
+
+    def counted(self, *args, **kwargs):
+        calls.append(kwargs.get('extraction_mode'))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(PageObject, 'extract_text', counted)
+    total, get_page = page_source(buffer.getvalue(), SimpleNamespace(file_name='project.pdf', mime='application/pdf'))
+    assert total == 3 and calls == []
+    assert 'Project sheet 0' in get_page(0)['text']
+    assert len(calls) <= 2
+
+
 def test_knowledge_upload_indexes_ocr_text_from_scan(client, auth, monkeypatch):
     scan = io.BytesIO()
     Image.new('RGB', (240, 120), 'white').save(scan, format='PDF')
