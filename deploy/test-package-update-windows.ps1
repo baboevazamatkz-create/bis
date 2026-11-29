@@ -19,7 +19,10 @@ $DataBefore = (Get-FileHash (Join-Path $Root 'data\sentinel')).Hash
 @('@echo off', ('set "BIS_WEB_DIR=' + $Root + '\old-web"'),
     ('"' + $Python + '" -m bis.cli local --dir "' + $Root + '" --port 8081')) |
     Set-Content -LiteralPath (Join-Path $Root 'START-BIS.cmd')
-& (Join-Path $Package 'deploy\update-pilot-windows.ps1') -BisRoot $Root -PackageDirectory $Package -NoStart
+Push-Location $Unpacked
+try {
+    & (Join-Path $Package 'deploy\update-pilot-windows.ps1') -BisRoot $Root -PackageDirectory '.\bis-install' -NoStart
+} finally { Pop-Location }
 if ((Get-FileHash (Join-Path $Root '.env')).Hash -ne $EnvBefore) { throw 'Configuration changed.' }
 if ((Get-FileHash (Join-Path $Root 'data\sentinel')).Hash -ne $DataBefore) { throw 'Data changed.' }
 $Expected = Get-Content (Join-Path $Package 'RELEASE.json') -Raw | ConvertFrom-Json

@@ -39,7 +39,7 @@ $TempDir = Join-Path ([IO.Path]::GetTempPath()) ('bis-update-' + [guid]::NewGuid
 New-Item -ItemType Directory $TempDir | Out-Null
 $Archive = Join-Path $TempDir 'source.zip'
 if ($PackageDirectory) {
-    $Source = [IO.Path]::GetFullPath($PackageDirectory)
+    $Source = (Resolve-Path -LiteralPath $PackageDirectory).ProviderPath
     $Metadata = Get-Content -LiteralPath (Join-Path $Source 'RELEASE.json') -Raw | ConvertFrom-Json
     $SourceCommit = $Metadata.source_commit
     if ($SourceCommit -notmatch '^[a-f0-9]{40}$') { throw 'Invalid packaged commit.' }
