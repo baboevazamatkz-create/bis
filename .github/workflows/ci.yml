@@ -23,10 +23,14 @@ jobs:
       - run: python -m unittest discover -s deploy -p test_repository_files.py
       - run: python deploy/package-pilot.py "$RUNNER_TEMP/bis-package-check"
       - run: python deploy/verify_package_identity.py "$RUNNER_TEMP/bis-package-check/BIS-Pilot-Windows.zip"
+      - run: python deploy/package-pilot.py "$RUNNER_TEMP/bis-package-check" --fresh
+      - run: python deploy/verify_package_identity.py "$RUNNER_TEMP/bis-package-check/BIS-Pilot-Windows-Fresh.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: version-package-check
-          path: ${{ runner.temp }}/bis-package-check/BIS-Pilot-Windows.zip
+          path: |
+            ${{ runner.temp }}/bis-package-check/BIS-Pilot-Windows.zip
+            ${{ runner.temp }}/bis-package-check/BIS-Pilot-Windows-Fresh.zip
           retention-days: 2
 
   backend:
@@ -150,19 +154,22 @@ jobs:
           set -euo pipefail
           python - <<'PY'
           import hashlib, json, os, pathlib, zipfile
-          archive = pathlib.Path('package/BIS-Pilot-Windows.zip')
-          with zipfile.ZipFile(archive) as bundle:
-              metadata = json.loads(bundle.read('bis-install/RELEASE.json'))
-              assert metadata['source_commit'] == os.environ['RELEASE_SHA']
-              assert metadata['backend']['sha'] == metadata['frontend']['sha'] == os.environ['RELEASE_SHA']
-              assert metadata['dirty'] is False
-          archive.with_suffix('.zip.sha256').write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n')
+          for name, mode in [('BIS-Pilot-Windows.zip', None), ('BIS-Pilot-Windows-Fresh.zip', 'fresh')]:
+              archive = pathlib.Path('package') / name
+              with zipfile.ZipFile(archive) as bundle:
+                  metadata = json.loads(bundle.read('bis-install/RELEASE.json'))
+                  assert metadata['source_commit'] == os.environ['RELEASE_SHA']
+                  assert metadata['backend']['sha'] == metadata['frontend']['sha'] == os.environ['RELEASE_SHA']
+                  assert metadata['dirty'] is False
+                  assert metadata.get('install_mode') == mode
+              archive.with_suffix('.zip.sha256').write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n')
           PY
           tag="pilot-${RELEASE_SHA:0:12}"
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "Release $tag already exists; preserving published assets."
           else
             gh release create "$tag" package/BIS-Pilot-Windows.zip package/BIS-Pilot-Windows.zip.sha256 \
+              package/BIS-Pilot-Windows-Fresh.zip package/BIS-Pilot-Windows-Fresh.zip.sha256 \
               --target "$RELEASE_SHA" --prerelease --title "BIS Pilot ${RELEASE_SHA:0:8}" \
-              --notes "Commit: $RELEASE_SHA. Close BIS, extract the ZIP and run Update-BIS.cmd to preserve the database and settings. Install-BIS.cmd is for installation."
+              --notes "Commit: $RELEASE_SHA. To preserve the database and settings, close BIS, extract BIS-Pilot-Windows.zip and run Update-BIS.cmd. For a separate empty installation, extract BIS-Pilot-Windows-Fresh.zip and run Install-BIS.cmd."
           fi
