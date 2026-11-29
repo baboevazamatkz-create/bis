@@ -9,17 +9,21 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import zipfile
+from argparse import ArgumentParser
 from pathlib import Path
 
 from check_repository_files import check_files
 
 
 def main() -> None:
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--fresh", action="store_true", help="Build an isolated clean installation")
+    args = parser.parse_args()
     repo = Path(__file__).resolve().parent.parent
-    output = Path(sys.argv[1]).resolve()
+    output = args.output.resolve()
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
     source = subprocess.check_output(["git", "archive", "--format=zip", commit], cwd=repo)
     with zipfile.ZipFile(io.BytesIO(source)) as archive:
@@ -53,10 +57,11 @@ def main() -> None:
     if json.loads(files["deploy/web/build-info.json"]) != identity:
         raise SystemExit("Frontend provenance does not match the packaged source.")
     files["INSTALL-WINDOWS.ps1"] = files["deploy/pilot/INSTALL-WINDOWS.ps1"]
-    files["FIRST-START.md"] = files["docs/PILOT_WINDOWS.md"]
+    files["FIRST-START.md"] = files["docs/PILOT_WINDOWS_FRESH.md" if args.fresh else "docs/PILOT_WINDOWS.md"]
+    install_args = b" -Fresh" if args.fresh else b""
     files["INSTALL.cmd"] = (
         b'@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass '
-        b'-File "%~dp0INSTALL-WINDOWS.ps1"\r\npause\r\n'
+        b'-File "%~dp0INSTALL-WINDOWS.ps1"' + install_args + b'\r\npause\r\n'
     )
     manifest = {
         "release_id": f"pto_{commit[:12]}",
@@ -70,20 +75,23 @@ def main() -> None:
         "python_auto_install": True,
         "windows_installer_runtime_tested": False,
     }
+    if args.fresh:
+        manifest["install_mode"] = "fresh"
     files["RELEASE.json"] = (json.dumps(manifest, indent=2) + "\n").encode()
     files["SHA256SUMS.txt"] = "".join(
         f"{hashlib.sha256(content).hexdigest()}  {name}\n" for name, content in sorted(files.items())
     ).encode()
     output.mkdir(parents=True, exist_ok=True)
-    target = output / "BIS-Pilot-Windows.zip"
+    target = output / ("BIS-Pilot-Windows-Fresh.zip" if args.fresh else "BIS-Pilot-Windows.zip")
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("Install-BIS.cmd",
             b'@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass '
-            b'-File "%~dp0bis-install\\INSTALL-WINDOWS.ps1"\r\npause\r\n')
-        archive.writestr("Update-BIS.cmd",
-            b'@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass '
-            b'-File "%~dp0bis-install\\deploy\\update-pilot-windows.ps1" '
-            b'-PackageDirectory "%~dp0bis-install"\r\npause\r\n')
+            b'-File "%~dp0bis-install\\INSTALL-WINDOWS.ps1"' + install_args + b'\r\npause\r\n')
+        if not args.fresh:
+            archive.writestr("Update-BIS.cmd",
+                b'@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass '
+                b'-File "%~dp0bis-install\\deploy\\update-pilot-windows.ps1" '
+                b'-PackageDirectory "%~dp0bis-install"\r\npause\r\n')
         for name, content in sorted(files.items()):
             archive.writestr(f"bis-install/{name}", content)
     with zipfile.ZipFile(target) as archive:
