@@ -50,19 +50,39 @@ def page_source(raw, doc):
     if ext == '.pdf' or doc.mime == 'application/pdf':
         from pypdf import PdfReader
 
-        from bis.rag.parsers import parse_pdf, text_quality
+        from bis.rag.parsers import text_quality
 
         pdf = PdfReader(io.BytesIO(raw))
-        native = parse_pdf(raw)
+        fallback = None
+
         def pdf_page(i):
+            nonlocal fallback
+            page = pdf.pages[i]
             try:
-                layout = pdf.pages[i].extract_text(extraction_mode='layout') or ''
-            except Exception:  # noqa: BLE001 — one broken layout extractor must not discard an otherwise readable page
+                layout = page.extract_text(extraction_mode='layout') or ''
+            except Exception:  # noqa: BLE001 — another extractor can still read this page
                 layout = ''
-            fallback = native.pages[i].text
-            text, origin = (layout, 'pdf_layout') if layout.strip() and text_quality(layout) >= text_quality(fallback) - .05 else (fallback, 'pdf_native')
+            text, origin = layout, 'pdf_layout'
+            if not layout.strip() or text_quality(layout) < .5:
+                try:
+                    native = page.extract_text() or ''
+                except Exception:  # noqa: BLE001 — one broken extractor must not discard the page
+                    native = ''
+                if text_quality(native) > text_quality(text):
+                    text, origin = native, 'pdf_native'
+            if len(text.strip()) < 50 or text_quality(text) < .5:
+                try:
+                    import pypdfium2 as pdfium
+                    if fallback is None:
+                        fallback = pdfium.PdfDocument(raw)
+                    with fallback[i] as rendered, rendered.get_textpage() as textpage:
+                        candidate = textpage.get_text_range()
+                    if text_quality(candidate) > text_quality(text):
+                        text, origin = candidate, 'pdfium'
+                except Exception:  # noqa: BLE001 — keep any readable text already found
+                    pass
             if text_quality(text) < .5:
-                text = ''  # indexed OCR or page vision must resolve unreadable glyphs
+                text = ''
             return {'physical_page': i + 1, 'label': f'PDF · страница {i + 1}', 'text': text, 'origin': origin}
         return len(pdf.pages), pdf_page
     if ext in ('.xlsx', '.xlsm'):
