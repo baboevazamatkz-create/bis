@@ -1,14 +1,29 @@
 # Installs THIS extracted package. Does not download application code from GitHub.
 # Run: powershell -ExecutionPolicy Bypass -File .\INSTALL-WINDOWS.ps1
-param([string]$BisRoot = 'C:\BIS-Pilot', [int]$Port = 8081)
+param([string]$BisRoot = 'C:\BIS-Pilot', [int]$Port = 8081, [switch]$Fresh)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $Source = $PSScriptRoot
 $Release = Get-Content (Join-Path $Source 'RELEASE.json') -Raw | ConvertFrom-Json
+$Fresh = $Fresh -or ($Release.install_mode -eq 'fresh')
 if ($Release.release_id -notmatch '^[A-Za-z0-9_-]+$') { throw 'Invalid release identifier' }
 if (-not (Test-Path (Join-Path $Source 'backend\pyproject.toml'))) { throw 'Extract the complete ZIP first.' }
 if (-not (Test-Path (Join-Path $Source 'deploy\web\index.html'))) { throw 'The packaged web interface is missing.' }
+if ($Fresh) {
+    if (-not $PSBoundParameters.ContainsKey('BisRoot')) {
+        $BisRoot = Join-Path "$env:SystemDrive\" 'BIS-Pilot-Fresh'
+        if (Test-Path -LiteralPath $BisRoot) {
+            $BisRoot += '-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+        }
+    }
+    if (-not $PSBoundParameters.ContainsKey('Port')) { $Port = 8084 }
+}
 $BisRoot = [IO.Path]::GetFullPath($BisRoot)
+$ShortcutName = 'BIS-Pilot'
+if ($Fresh) {
+    if (Test-Path -LiteralPath $BisRoot) { throw 'Fresh installation requires a path that does not exist.' }
+    $ShortcutName = 'BIS-Pilot (Fresh)'
+}
 $Marker = Join-Path $BisRoot '.pilot-installation'
 if ((Test-Path $BisRoot) -and -not (Test-Path $Marker)) {
     $Existing = (Test-Path (Join-Path $BisRoot '.env')) -or (Test-Path (Join-Path $BisRoot 'data')) -or (Test-Path (Join-Path $BisRoot 'venv'))
@@ -48,7 +63,7 @@ if (-not $Python) {
 $Venv = Join-Path $BisRoot 'venv'
 $App = Join-Path (Join-Path $BisRoot 'releases') $Release.release_id
 $EnvFile = Join-Path $BisRoot '.env'
-$Initialized = Join-Path $BisRoot '.pilot-initialized'
+if ($Fresh) { New-Item -ItemType Directory -Path $BisRoot | Out-Null }
 New-Item -ItemType Directory -Path $BisRoot, $App -Force | Out-Null
 Set-Content -Path $Marker -Value 'BIS isolated pilot installation' -Encoding ASCII
 Write-Host '1/5 Copying the current application release...'
@@ -87,6 +102,10 @@ BIS_AUTO_LOGIN=true
 BIS_VECTOR_ENABLED=false
 BIS_EMBEDDING_PROVIDER=hash
 "@
+    if ($Fresh) {
+        $DataPath = (Join-Path $BisRoot 'data').Replace('\', '/')
+        $Text += "`nBIS_DATA_DIR=$DataPath`nBIS_STORAGE_DIR=$DataPath/files`n"
+    }
     [IO.File]::WriteAllText($EnvFile, $Text, (New-Object Text.UTF8Encoding $false))
 }
 Write-Host '4/5 Starting the bundled PostgreSQL and applying migrations...'
@@ -99,7 +118,7 @@ from bis.cli import main
 root = Path(sys.argv[1])
 prepare(root)
 if not (root / '.pilot-initialized').exists():
-    if main(['create-org', '--name', 'Организация BIS', '--admin-email', 'admin@bis.local',
+    if main(['create-org', '--name', '\u041e\u0440\u0433\u0430\u043d\u0438\u0437\u0430\u0446\u0438\u044f BIS', '--admin-email', 'admin@bis.local',
              '--admin-password', secrets.token_urlsafe(32), '--platform-admin']) != 0:
         raise SystemExit(1)
     (root / '.pilot-initialized').write_text('Pilot initialized', encoding='utf-8')
@@ -120,7 +139,7 @@ title BIS Pilot
 "@
 [IO.File]::WriteAllText($Launcher, $Cmd, [Text.Encoding]::Default)
 $Shell = New-Object -ComObject WScript.Shell
-$Shortcut = $Shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'BIS-Pilot.lnk'))
+$Shortcut = $Shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) "$ShortcutName.lnk"))
 $Shortcut.TargetPath = $Launcher
 $Shortcut.WorkingDirectory = $BisRoot
 $Shortcut.Save()
@@ -129,5 +148,5 @@ Write-Host 'Local pilot opens automatically without a login form.'
 Write-Host "Settings: $EnvFile"
 Write-Host "Documents: $Library"
 Write-Host 'No AI credentials are included. Without a configured model, the app uses rules/offline mode.'
-Write-Host 'Start the desktop shortcut BIS-Pilot. Keep its window open while working.'
+Write-Host "Start the desktop shortcut $ShortcutName. Keep its window open while working."
 Start-Process $Launcher
