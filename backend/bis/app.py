@@ -76,6 +76,18 @@ def create_app(*, local_bind: str | None = None) -> FastAPI:
     async def model_unavailable(_: Request, exc: LLMError):
         return JSONResponse(status_code=503, content={'detail': str(exc)})
 
+    from bis.build_info import read_build
+
+    build_identity = read_build()
+
+    @app.get("/api/version", tags=["version"])
+    def version():
+        return JSONResponse(build_identity, headers={
+            "Cache-Control": "no-store, max-age=0",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        })
+
     api = APIRouter(prefix="/api")
     api.include_router(admin.router)
     api.include_router(workspace.router)

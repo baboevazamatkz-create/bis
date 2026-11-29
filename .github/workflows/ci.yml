@@ -16,9 +16,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - run: python deploy/check_repository_files.py
       - run: python -m unittest discover -s deploy -p test_repository_files.py
       - run: python deploy/package-pilot.py "$RUNNER_TEMP/bis-package-check"
+      - run: python deploy/verify_package_identity.py "$RUNNER_TEMP/bis-package-check/BIS-Pilot-Windows.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: version-package-check
+          path: ${{ runner.temp }}/bis-package-check/BIS-Pilot-Windows.zip
+          retention-days: 2
 
   backend:
     runs-on: ubuntu-latest
@@ -76,6 +85,21 @@ jobs:
       - run: ruff check bis tests guard_tests scripts/provision_test_database.py
         if: ${{ !cancelled() }}
 
+  windows-package-version:
+    needs: repository_files
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: version-package-check
+          path: ${{ runner.temp }}/bis-package-check
+      - shell: pwsh
+        run: ./deploy/test-package-update-windows.ps1 -Archive "$env:RUNNER_TEMP/bis-package-check/BIS-Pilot-Windows.zip"
+
   windows-pilot-startup:
     runs-on: windows-latest
     defaults:
@@ -102,4 +126,43 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
+      - run: node --test build-info.test.mjs
       - run: npm run build
+
+  pilot-release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/pilot-readiness'
+    needs: [repository_files, backend, frontend, windows-pilot-startup, windows-package-version]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: version-package-check
+          path: package
+      - name: Verify packaged commit and publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib, json, os, pathlib, zipfile
+          archive = pathlib.Path('package/BIS-Pilot-Windows.zip')
+          with zipfile.ZipFile(archive) as bundle:
+              metadata = json.loads(bundle.read('bis-install/RELEASE.json'))
+              assert metadata['source_commit'] == os.environ['RELEASE_SHA']
+              assert metadata['backend']['sha'] == metadata['frontend']['sha'] == os.environ['RELEASE_SHA']
+              assert metadata['dirty'] is False
+          archive.with_suffix('.zip.sha256').write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n')
+          PY
+          tag="pilot-${RELEASE_SHA:0:12}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists; preserving published assets."
+          else
+            gh release create "$tag" package/BIS-Pilot-Windows.zip package/BIS-Pilot-Windows.zip.sha256 \
+              --target "$RELEASE_SHA" --prerelease --title "BIS Pilot ${RELEASE_SHA:0:8}" \
+              --notes "Commit: $RELEASE_SHA. Close BIS, extract the ZIP and run Update-BIS.cmd to preserve the database and settings. Install-BIS.cmd is for installation."
+          fi

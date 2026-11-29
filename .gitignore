@@ -113,3 +113,6 @@ __[pP][yY][cC][aA][cC][hH][eE]__/
 *~
 .[dD][sS]_[sS][tT][oO][rR][eE]
 [tT][hH][uU][mM][bB][sS].[dD][bB]
+
+# Generated immutable build identity
+backend/bis/_build.json

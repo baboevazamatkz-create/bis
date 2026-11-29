@@ -1,3 +1,4 @@
+import VersionIndicator from "./VersionIndicator";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { api, DEMO, setToken, setOrganizationScope, activeProject, setActiveProject, type User } from "./api";
 import { previewFor } from "./demo/mock";
@@ -131,6 +132,7 @@ export default function App() {
           <ExecutiveWorkspace key={`id:${user.organization_id}:${project}`} page={route.page} user={user} />
         </Suspense>
         </div>
+        <VersionIndicator />
       </main>
       {preview !== undefined && (
         <div className="modal-backdrop" onClick={() => setPreview(undefined)}>

@@ -5,7 +5,7 @@ WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core && rm -rf /var/lib/apt/lists/*
 
-COPY pyproject.toml alembic.ini ./
+COPY pyproject.toml alembic.ini hatch_build.py build_metadata.py ./
 COPY bis ./bis
 RUN pip install --no-cache-dir ".[anthropic]" && useradd --create-home bis && mkdir -p /data/files && chown -R bis /data
 
