@@ -17,6 +17,7 @@ from bis.api.facts import project_context
 from bis.db import get_db
 from bis.models import Document, User
 from bis.models.project_reading import ProjectReading
+from bis.runtime import background_work
 from bis.services import project_alignment as alignment
 from bis.services import project_reading as reader
 from bis.services.library_access import SourceContext, document_predicate
@@ -53,7 +54,8 @@ def documents(object_id: uuid.UUID | None = None, db: Session = Depends(get_db),
 def read(document_id: uuid.UUID, body: ReadIn, db: Session = Depends(get_db), user: User = Depends(require('documents:write'))):
     ctx = agent_context(db, user)
     try:
-        row = reader.read(ctx, document_id, budget=body.budget, with_vision=body.with_vision, force=body.force)
+        with background_work():
+            row = reader.read(ctx, document_id, budget=body.budget, with_vision=body.with_vision, force=body.force)
     except SourceInProgress as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
