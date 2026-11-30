@@ -121,7 +121,8 @@ def test_explicit_chat_form_overrides_model_choice(client, auth, db, demo, tmp_p
     _approve_letter(client, auth, first)
     _approve_letter(client, auth, second)
     provider = ScriptedProvider([Message(role='assistant', tool_calls=[ToolCall('letter', 'create_letter_draft',
-        {'subject': 'О сроках', 'body': ['Текст письма.'], 'form_version_id': first})]), 'Письмо создано.'])
+        {'subject': 'О сроках', 'body': ['Текст письма.'], 'form_version_id': first,
+         'sample_id': 'несовместимый выбор модели'})]), 'Письмо создано.'])
     set_gateway(LLMGateway(entries={'test': ProviderEntry(provider, 'confidential')}))
     response = client.post('/api/chat', headers=auth, json={'workspace': 'executive',
         'message': 'Подготовь письмо о сроках', 'form_version_id': second})

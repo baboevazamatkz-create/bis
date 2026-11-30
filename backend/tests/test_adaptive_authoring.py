@@ -160,7 +160,7 @@ def test_aosr_request_cannot_be_replaced_by_order(db, demo):
         'document_type': 'приказ', 'subject': 'Назначение представителей для подготовки АОСР',
         'paragraphs': ['Назначить ответственных лиц.'],
     })
-    assert error and 'Пользователь запросил aosr' in result
+    assert error and 'aosr' in result and 'order' in result
     assert not db.info.get('request_created_documents')
 
 

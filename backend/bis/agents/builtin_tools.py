@@ -554,12 +554,14 @@ def create_letter_draft(ctx: AgentContext, args: LetterArgs) -> dict:
                     "[Подписант: уточнить]",
         executor=ctx.user.full_name,
     )
+    chosen_form = ctx.db.info.get('selected_form_version_id') or args.form_version_id
     doc = docsvc.create_letter(
         ctx.db, ctx.storage, org_id=ctx.org_id, data=data, created_by=f"agent:{ctx.agent_name}",
-        object_id=project.id if project else None, contract_id=contract.id if contract else None, sample_id=args.sample_id,
+        object_id=project.id if project else None, contract_id=contract.id if contract else None,
+        sample_id=None if chosen_form else args.sample_id,
         require_organization_form=bool(ctx.db.info.get('require_organization_letter_form')),
-        form_version_id=ctx.db.info.get('selected_form_version_id') or args.form_version_id,
-        organization_only=bool(ctx.db.info.get('organization_letter_form_explicit')),
+        form_version_id=chosen_form,
+        organization_only=bool(ctx.db.info.get('organization_letter_form_explicit')) and not chosen_form,
     )
     from bis.services.source_values import letter_evidence
 
