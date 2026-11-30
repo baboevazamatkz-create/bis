@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { activeProject, api, download, fetchFile, openFile } from '../../api';
 import './DocumentFormReview.css';
 
@@ -224,6 +225,9 @@ export default function DocumentFormReview({ form, canPreview, onClose, onApprov
 }) {
   const [mapping, setMapping] = useState(form.mapping);
   const [approved, setApproved] = useState(!!form.approved);
+  const [step, setStep] = useState(form.approved ? 3 : 1);
+  const [view, setView] = useState<'word' | 'layout'>(form.mapping.example ? 'word' : 'layout');
+  const [zoom, setZoom] = useState(100);
   const [selected, selectTarget] = useState<string | null>(mapping.entries[0]?.target ?? null);
   const [previewToken, setPreviewToken] = useState<string>();
   const [objectId] = useState(activeProject);
@@ -238,7 +242,6 @@ export default function DocumentFormReview({ form, canPreview, onClose, onApprov
   const [issues, setIssues] = useState<string[]>([]);
   const panel = useRef<HTMLDivElement>(null);
   const running = useRef<AbortController | null>(null);
-  const discovery = useRef<AbortController | null>(null);
   const path = `/libraries/versions/${form.id}`;
   const docxReview = !!mapping.layout && !!mapping.fields;
   const title = formKinds[form.kind] ?? form.kind;
@@ -260,8 +263,11 @@ export default function DocumentFormReview({ form, canPreview, onClose, onApprov
   });
 
   useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     panel.current?.focus();
-    return () => running.current?.abort();
+    return () => { running.current?.abort(); document.body.style.overflow = overflow; previous?.focus(); };
   }, []);
   useEffect(() => {
     if (!objectId) return;
@@ -271,22 +277,24 @@ export default function DocumentFormReview({ form, canPreview, onClose, onApprov
       .catch(() => {});
     return () => controller.abort();
   }, [objectId]);
+
   useEffect(() => {
-    if (!docxReview || !form.mapping.entries.length) return;
-    const controller = new AbortController();
-    discovery.current = controller;
-    const initial = { format: form.mapping.format, profile: form.mapping.profile, entries: form.mapping.entries };
-    void api<Resolution>(`${path}/resolve`, { method: 'POST', signal: controller.signal,
-      json: { kind: form.kind, mapping: initial, object_id: objectId || null } })
-      .then((data) => { if (!controller.signal.aborted) setResolution(data); })
-      .catch(() => {});
-    return () => controller.abort();
-  }, [docxReview, form.kind, form.mapping, objectId, path]);
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !busy) { event.preventDefault(); event.stopPropagation(); onClose(); }
+      if (event.key !== 'Tab') return;
+      const focusable = Array.from(panel.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex="0"]') ?? [])
+        .filter((element) => element.getClientRects().length > 0);
+      const first = focusable[0], last = focusable[focusable.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !panel.current?.contains(document.activeElement) || document.activeElement === panel.current)) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && (document.activeElement === last || !panel.current?.contains(document.activeElement))) { event.preventDefault(); first?.focus(); }
+    };
+    document.addEventListener('keydown', handleKey);
+    return () => document.removeEventListener('keydown', handleKey);
+  }, [busy, onClose]);
 
   function run(label: string, fn: (signal: AbortSignal) => Promise<void>) {
     if (running.current) return;
     if (activeProject() !== objectId) { setError('Активный проект изменился. Откройте форму заново.'); return; }
-    discovery.current?.abort();
     const controller = new AbortController();
     running.current = controller;
     setBusy(label); setError(''); setMessage('');
@@ -299,7 +307,6 @@ export default function DocumentFormReview({ form, canPreview, onClose, onApprov
   }
 
   function resetResult(target?: string) {
-    discovery.current?.abort();
     setResolution(undefined);
     setIssues([]);
     setPreviewToken(undefined);
@@ -328,7 +335,6 @@ export default function DocumentFormReview({ form, canPreview, onClose, onApprov
   }
 
   function replaceValue(target: string, value: string) {
-    discovery.current?.abort();
     setValues({ ...values, [target]: value });
     if (value.trim()) {
       const { [target]: _choice, ...choices } = selections;
@@ -375,7 +381,7 @@ export default function DocumentFormReview({ form, canPreview, onClose, onApprov
       if (signal.aborted) return;
       onApproved();
       if (docxReview) {
-        setApproved(true); setMessage('Форма подтверждена.');
+        setApproved(true); setStep(3); setMessage('Шаблон сохранён. Теперь можно заполнить акт данными проекта.');
       } else onClose();
     });
   }
@@ -385,14 +391,23 @@ export default function DocumentFormReview({ form, canPreview, onClose, onApprov
       source.label, source.page).catch((e: Error) => setError(e.message));
   }
 
-  return <section className="panel doc-form-review" ref={panel} tabIndex={-1}>
+  return createPortal(<div className="doc-form-overlay"><section className="panel doc-form-review" ref={panel} tabIndex={-1}
+    role="dialog" aria-modal="true" aria-labelledby="doc-form-title">
     <div className="row section-list-header">
-      <div><h2>Проверка формы · {title}</h2><p className="small muted">{form.name}</p></div>
+      <div><h2 id="doc-form-title">Шаблон {title}</h2><p className="small muted">{form.name}</p></div>
       <div className="row">
         <button type="button" className="btn small" onClick={() => void download(`${path}/file`, form.name).catch((e: Error) => setError(e.message))}>Скачать оригинал</button>
         <button type="button" className="btn small" disabled={!!busy} onClick={onClose}>Закрыть</button>
       </div>
     </div>
+    <nav className="doc-form-steps" aria-label="Этапы работы с шаблоном">
+      {[ 'Настроить поля', 'Проверить и сохранить', 'Заполнить акт' ].map((label, index) => <button key={label}
+        type="button" className="btn" aria-current={step === index + 1 ? 'step' : undefined}
+        disabled={!!busy || (index === 2 && !approved)} onClick={() => setStep(index + 1)}>{index + 1}. {label}</button>)}
+    </nav>
+    <p className="doc-form-help">{step === 1 ? 'Нажмите на выделенное место в документе и выберите, что BIS должен туда подставлять. Это правило для будущих актов, а не данные конкретной работы.'
+      : step === 2 ? 'Скачайте пробный DOCX с проверочными значениями, откройте его в Word и проверьте расположение полей. Затем подтвердите шаблон.'
+      : 'Шаблон сохранён. Выберите дату, найдите данные активного проекта и проверьте значения и их источники перед созданием акта.'}</p>
     {busy && <p role="status">{busy}</p>}
     {error && <p className="alert error" role="alert">{error}</p>}
     {message && <p className="note" role="status">{message}</p>}
@@ -400,7 +415,7 @@ export default function DocumentFormReview({ form, canPreview, onClose, onApprov
     {approved && <p className="badge approved">Форма подтверждена</p>}
     {missing.length > 0 && <p className="alert error">Обязательные поля без соответствий — {missing.map((field) => mapping.fields?.[field] ?? field).join(', ')}.</p>}
     {mapping.example && <p className="small muted">Текст без соответствий и изображения останутся как в примере. Для удаления лишнего значения выберите поле «Очистить значение из примера».</p>}
-    {docxReview && <div className="row">
+    {docxReview && step === 3 && <div className="row">
       <p className="small"><strong>Источники</strong> · {objectId ? `Активный проект${projectName ? ` — ${projectName}` : ''}` : 'Текущая организация, проект не выбран'}</p>
       <label className="field doc-form-date"><span>Дата документа</span><input type="date" value={actDate} disabled={!!busy} onChange={(event) => {
         resetResult(); setActDate(event.target.value); setSelections({});
@@ -417,20 +432,29 @@ export default function DocumentFormReview({ form, canPreview, onClose, onApprov
           await resolveFields(signal);
         })}>Извлечь сведения из документов проекта</button>}
     </div>}
-    {resolution && (unresolved.length > 0 || conflicts.length > 0) && <p className="note">
+    {step === 3 && resolution && (unresolved.length > 0 || conflicts.length > 0) && <p className="note">
       {unresolved.length > 0 && `Нет данных для полей — ${unresolved.map(([, field]) => mapping.fields?.[field.field] ?? field.field).join(', ')}. `}
       {conflicts.length > 0 && `Нужно указать значение — ${conflicts.map(([, field]) => mapping.fields?.[field.field] ?? field.field).join(', ')}.`}
     </p>}
     {mapping.fields && <div className={mapping.layout ? 'doc-form-grid' : undefined}>
-      {docxReview && mapping.example ? <div className="doc-form-preview">
-        <WordPreview formId={form.id} mapping={mapping} selected={selected} onSelect={selectTarget} />
-        <details open><summary>Все найденные места в виде схемы</summary>
-          <DocumentLayout mapping={mapping} selected={selected} onSelect={selectTarget} />
-        </details>
-      </div> : <DocumentLayout mapping={mapping} selected={selected} onSelect={selectTarget} />}
+      <div className="doc-form-preview">
+        <div className="doc-form-preview-toolbar">
+          <div className="row" role="group" aria-label="Вид документа">
+            {docxReview && <button type="button" className="btn small" aria-pressed={view === 'word'} onClick={() => setView('word')}>Как в Word</button>}
+            <button type="button" className="btn small" aria-pressed={view === 'layout'} onClick={() => setView('layout')}>Схема полей</button>
+          </div>
+          <label className="doc-form-zoom">Масштаб <select aria-label="Масштаб документа" value={zoom} onChange={(event) => setZoom(Number(event.target.value))}>
+            {[50, 65, 80, 100, 125, 150].map((value) => <option key={value} value={value}>{value}%</option>)}
+          </select></label>
+        </div>
+        <div className="doc-form-canvas" style={{ '--document-zoom': zoom / 100 } as React.CSSProperties}>
+          {docxReview && view === 'word' ? <WordPreview formId={form.id} mapping={mapping} selected={selected} onSelect={selectTarget} />
+            : <DocumentLayout mapping={mapping} selected={selected} onSelect={selectTarget} />}
+        </div>
+      </div>
       <div className="doc-form-controls">
         <label className="field">
-          <span>Место заполнения</span>
+          <span>Выбранное место в документе</span>
           <select value={selected ?? ''} onChange={(event) => selectTarget(event.target.value || null)}>
             <option value="">Выберите место в документе</option>
             {Object.keys(mapping.targets).map((target) => {
@@ -441,9 +465,9 @@ export default function DocumentFormReview({ form, canPreview, onClose, onApprov
         </label>
         {selected !== null && <div className="doc-form-inspector" aria-label="Настройка выбранного места">
           <p className="small muted">{sourcePosition(mapping, selected)}</p>
-          <label className="field"><span>Поле документа</span>
-            <select value={entry?.field ?? ''} disabled={approved || !!busy} onChange={(event) => changeField(selected, event.target.value)}>
-              <option value="">Без соответствия</option>
+          <label className="field"><span>Что подставлять в это место</span>
+            <select value={entry?.field ?? ''} disabled={approved || step !== 1 || !!busy} onChange={(event) => changeField(selected, event.target.value)}>
+              <option value="">Оставить текст как в оригинале</option>
               {fieldOptions.map(([field, label]) => <option key={field} value={field}>{label}</option>)}
             </select>
           </label>
@@ -453,22 +477,22 @@ export default function DocumentFormReview({ form, canPreview, onClose, onApprov
             : mapping.origins?.[entry.target] === 'learned' ? 'Из ранее утверждённой карты · проверьте соответствие'
             : approved ? 'Сохранённое соответствие' : 'Указано вручную'}</p>}
           {entry && docxReview && <label className="field"><span>Предпочтительный источник</span>
-            <select value={entry.source ?? 'auto'} onChange={(event) => changeSource(event.target.value as FieldSource)} disabled={approved || !!busy}>
+            <select value={entry.source ?? 'auto'} onChange={(event) => changeSource(event.target.value as FieldSource)} disabled={approved || step !== 1 || !!busy}>
               {Object.entries(sourceLabels).map(([source, label]) => <option key={source} value={source}>{label}</option>)}
             </select>
           </label>}
-          {entry && docxReview && (entry.source === 'manual' || result?.state === 'missing' ||
+          {step === 3 && entry && docxReview && (entry.source === 'manual' || result?.state === 'missing' ||
             (result?.state === 'conflict' && !result.sources.length) || values[entry.target] !== undefined) && <label className="field">
             <span>Значение для текущего документа</span>
             <textarea rows={2} value={values[entry.target] ?? ''} disabled={!!busy} onChange={(event) => replaceValue(entry.target, event.target.value)} />
           </label>}
-          {result?.state === 'resolved' && <>
+          {step === 3 && result?.state === 'resolved' && <>
             <p className="doc-form-value"><strong>Найденное значение</strong><br />{result.value}</p>
             {result.sources.map((source) => <SourceEvidence key={source.id} source={source} onOpen={openEvidence} />)}
           </>}
-          {result?.state === 'missing' && !values[selected]?.trim() && <p className="small muted">Подтверждённых данных нет.</p>}
-          {result?.issues?.length && <p className="small muted">Проверьте данные для ролей — {result.issues.join(', ')}.</p>}
-          {result?.state === 'conflict' && result.sources.length > 0 && <fieldset className="doc-form-choices" disabled={!!busy}>
+          {step === 3 && result?.state === 'missing' && !values[selected]?.trim() && <p className="small muted">Подтверждённых данных нет.</p>}
+          {step === 3 && !!result?.issues?.length && <p className="small muted">Проверьте данные для ролей — {result.issues.join(', ')}.</p>}
+          {step === 3 && result?.state === 'conflict' && result.sources.length > 0 && <fieldset className="doc-form-choices" disabled={!!busy}>
             <legend>Какое значение использовать?</legend>
             {result.sources.map((source) => <div key={source.id}>
               <label><input type="radio" name={`source-${selected}`} checked={selections[selected] === source.id}
@@ -494,12 +518,16 @@ export default function DocumentFormReview({ form, canPreview, onClose, onApprov
       </div>
     </div>}
     <div className="row doc-form-actions">
-      {canPreview && <button type="button" className="btn" disabled={!!busy || missing.length > 0} onClick={() => preview(false)}>Скачать пробное заполнение</button>}
-      {canPreview && docxReview && <button type="button" className="btn" disabled={!!busy || missing.length > 0 || conflicts.length > 0}
+      {step === 1 && <button type="button" className="btn primary" disabled={!!busy || missing.length > 0} onClick={() => setStep(2)}>Далее: проверить шаблон</button>}
+      {step === 2 && <button type="button" className="btn" disabled={!!busy} onClick={() => setStep(1)}>Назад к полям</button>}
+      {step === 2 && !approved && previewToken === undefined && <span className="small muted">Для сохранения сначала скачайте и проверьте пробный файл.</span>}
+      {step === 2 && approved && <button type="button" className="btn primary" onClick={() => setStep(3)}>Перейти к заполнению акта</button>}
+      {canPreview && step === 2 && <button type="button" className="btn" disabled={!!busy || missing.length > 0} onClick={() => preview(false)}>Скачать пробное заполнение</button>}
+      {canPreview && docxReview && step === 3 && <button type="button" className="btn" disabled={!!busy || missing.length > 0 || conflicts.length > 0}
         onClick={() => preview(true)}>Пробник с найденными данными</button>}
-      {!approved && <button type="button" className="btn primary" disabled={!!busy || previewToken === undefined}
-        onClick={approve}>Проверено, использовать форму</button>}
-      {approved && docxReview && <button type="button" className="btn primary" disabled={!!busy || conflicts.length > 0}
+      {!approved && step === 2 && <button type="button" className="btn primary" disabled={!!busy || previewToken === undefined}
+        onClick={approve}>Проверено — сохранить шаблон</button>}
+      {approved && docxReview && step === 3 && <button type="button" className="btn primary" disabled={!!busy || conflicts.length > 0}
         onClick={() => run('Создаю документ…', async (signal) => {
           const { blob, filename, headers } = await fetchFile(`${path}/generate`, {
             method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(context()),
@@ -509,5 +537,5 @@ export default function DocumentFormReview({ form, canPreview, onClose, onApprov
           setIssues(resultNotes(headers)); setMessage('Черновик создан и скачан.');
         })}>Сформировать DOCX</button>}
     </div>
-  </section>;
+  </section></div>, document.body);
 }
