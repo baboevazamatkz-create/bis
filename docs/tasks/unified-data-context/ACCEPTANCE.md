@@ -30,7 +30,7 @@
 | Г. Только образец | `test_required_organization_letter_form_automatically_uses_archive`, `test_brand_logo_is_copied_but_old_signature_image_is_not` | Переносится оформление, старое содержание и подпись не копируются; образец отмечен отдельно от утверждённой формы |
 | Д. Новый подписант | `test_new_valid_signing_appointment_replaces_expired_one`, `test_conflicting_signing_appointments_leave_placeholder` | Просроченное назначение не применяется; конфликт оставляет поле для проверки |
 | Е. Переключение проекта | `test_switching_project_drops_previous_letter_task`, `test_example_discovery_does_not_expand_project_access` | Старое поручение и чужие источники не переносятся |
-| Ж. Исправление | `test_user_can_correct_letter_fields_in_bis_and_keep_same_file_id`, `test_confirmed_preferred_letter_form_is_reused_and_rechecked` | Правка сохраняется в черновике; предпочтение формы повторно используется в своей области |
+| Ж. Исправление | `test_user_can_correct_letter_fields_in_bis_and_keep_same_file_id`, `test_confirmed_preferred_letter_form_is_reused_and_rechecked`, `test_confirmed_project_card_correction_is_reused_by_next_letter` | Правка сохраняется в черновике; предпочтение формы и исправленная карточка проекта повторно используются в своей области |
 | З. Нет данных | `test_missing_recipient_is_explicit_in_draft_and_evidence` | Адресат помечен как не найденный |
 | И. Продолжение | `test_chat_add_attachments_then_send_file_reuses_draft` | Изменён исходный файл, а не создан второй |
 | К. Другая организация | `test_other_organization_cannot_use_approved_letter_form` | Чужая форма недоступна |
@@ -54,8 +54,10 @@
 
 - Классификация незнакомого документа остаётся предложением. Человек подтверждает его
   назначение и отдельно утверждает карту полей формы.
-- В этой части повторно используются подтверждённые формы и их предпочтения; правка
-  адресата в одном черновике ещё не становится универсальным правилом для будущих писем.
+- Повторно используются подтверждённые формы, предпочтения и исправленные карточки проекта.
+  Пользователь может открыть структуру проекта прямо из результата письма. Свободная правка
+  текста адресата только в одном черновике не изменяет карточку автоматически: её нужно
+  отдельно подтвердить как связь проекта, чтобы не превратить разового получателя в заказчика.
 - Сведения в `field_evidence` покрывают создаваемые письма и АОСР, но не каждый инструмент BIS.
   Это первый общий формат происхождения значений, а не завершённый универсальный граф знаний.
 - Испытания модели выполнены со сценарным провайдером. Время и денежная стоимость живой

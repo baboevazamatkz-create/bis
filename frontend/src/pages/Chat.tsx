@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api, download, fetchBlob, openFile, streamChat, type ChatReply, type Citation, type DocRef } from "../api";
+import { activeProject, api, download, fetchBlob, openFile, streamChat, type ChatReply, type Citation, type DocRef } from "../api";
 import Icon from "../components/Icon";
 import { PTO_SUGGESTIONS } from "../modules/executive/config";
 import { takeAssistantTask } from '../modules/executive/assistantTask';
@@ -101,6 +101,9 @@ function Docs({ items, onError }: { items: DocRef[]; onError: (message: string) 
                 ? 'подтверждено' : item.status === 'missing' ? 'нет данных' : item.status === 'conflict' ? 'противоречие' : 'проверьте'}
             </div>)}
           </details>}
+          {d.kind === 'letter' && activeProject() && <button className="btn small" onClick={() => navigate('id', 'project')}>
+            Исправить связи проекта для будущих писем
+          </button>}
           {d.created && d.kind === 'letter' && d.status === 'draft' && <LetterDraftEditor id={d.id} onError={onError} />}
         </div>
       ))}

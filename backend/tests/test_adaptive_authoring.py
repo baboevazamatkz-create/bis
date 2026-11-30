@@ -231,6 +231,34 @@ def test_letter_joins_project_customer_contract_and_sender_with_sources(db, demo
     assert next(row for row in corrected.data['field_evidence'] if row['field'] == 'addressee')['source']['id'] == str(customer.id)
 
 
+def test_confirmed_project_card_correction_is_reused_by_next_letter(client, auth, db, demo):
+    from bis.agents.builtin_tools import LetterArgs, create_letter_draft
+    from bis.models import ConstructionObject, Counterparty
+    from bis.services.library_access import bind_context
+
+    old = Counterparty(organization_id=demo.id, name='Старый адресат')
+    correct = Counterparty(organization_id=demo.id, name='Подтверждённый заказчик')
+    project = ConstructionObject(organization_id=demo.id, name='Учебный проект')
+    db.add_all([old, correct, project])
+    db.flush()
+    project.developer_id = old.id
+    db.commit()
+    bind_context(db, demo.id, project.id)
+    ctx = context(db, demo)
+    ctx.focus['object'] = str(project.id)
+    ctx.draft_task = {'kind': 'letter', 'request': 'Подготовь письмо заказчику'}
+    first = create_letter_draft.handler(ctx, LetterArgs(subject='О сроках', body=['Первый текст.']))
+    assert db.get(Document, uuid.UUID(first['id'])).data['addressee'] == ['Старый адресат']
+
+    updated = client.patch(f'/api/objects/{project.id}', headers=auth, json={'developer_id': str(correct.id)})
+    assert updated.status_code == 200, updated.text
+    db.expire_all()  # A new chat request opens a fresh session and re-reads the confirmed card.
+    second = create_letter_draft.handler(ctx, LetterArgs(subject='О сроках', body=['Второй текст.']))
+    saved = db.get(Document, uuid.UUID(second['id']))
+    assert saved.data['addressee'] == ['Подтверждённый заказчик']
+    assert next(row for row in saved.data['field_evidence'] if row['field'] == 'addressee')['source']['id'] == str(correct.id)
+
+
 def test_missing_recipient_is_explicit_in_draft_and_evidence(db, demo):
     from bis.agents.builtin_tools import LetterArgs, create_letter_draft
 
