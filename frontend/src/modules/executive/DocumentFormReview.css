@@ -44,7 +44,7 @@
 .doc-form-review.panel { height: 100%; margin: 0; overflow: auto; padding: 20px; background: var(--bg, #fff); }
 .doc-form-review .section-list-header { justify-content: space-between; }
 .doc-form-steps { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
-.doc-form-steps [aria-current="step"] { background: var(--accent); color: white; }
+.doc-form-steps [aria-current="step"] { background: var(--accent); color: var(--on-accent, #fff); }
 .doc-form-help { margin: 8px 0 16px; max-width: 80rem; }
 .doc-form-review .doc-form-grid { grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; }
 .doc-form-preview-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 8px; }
