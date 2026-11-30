@@ -20,6 +20,8 @@ interface Agent {
 
 const evidenceField: Record<string, string> = {
   sender: 'Отправитель', addressee: 'Адресат', contract: 'Договор', project: 'Проект',
+  sender_inn: 'ИНН отправителя', sender_kpp: 'КПП отправителя',
+  sender_ogrn: 'ОГРН отправителя', sender_address: 'Адрес отправителя',
   form: 'Форма', signer: 'Подписант', subject: 'Тема', body: 'Текст',
 };
 const evidenceSource: Record<string, string> = {
