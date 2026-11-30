@@ -51,6 +51,8 @@ def authoring_sources(ctx, tools, request):
     try:
         if 'get_organization_info' in tools:
             report['organization_card'] = run('get_organization_info', {})
+        if scope.object_id and 'get_project_structure' in tools:
+            report['project_structure'] = run('get_project_structure', {'object_id': str(scope.object_id)})
         seen = set()
         for purpose, query, kind in plan:
             ctx.check_cancelled()

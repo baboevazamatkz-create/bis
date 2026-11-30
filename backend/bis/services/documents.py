@@ -190,10 +190,124 @@ def create_aosr(
     )
 
 
+def render_letter_content(db: Session, storage: Storage, *, org_id: uuid.UUID, data: LetterData,
+                          object_id: uuid.UUID | None = None, sample_id: str | None = None,
+                          require_organization_form: bool = False, form_version_id: str | None = None,
+                          organization_only: bool = False, locked_basis: dict | None = None):
+    """Render from the chosen source, including revisions of the same draft."""
+    from bis.documents.templates import default_template, render_template, template_context
+    from bis.services.document_authoring import adapt_layout, reconcile_archive_identity
+    from bis.services.library_forms import MissingFormError
+    from bis.services.library_forms import render as render_library_form
+
+    if locked_basis is not None:
+        mode = locked_basis.get('mode')
+        if mode == 'approved_library_form':
+            form_version_id = (locked_basis.get('library_form') or {}).get('version_id')
+            if not form_version_id:
+                raise ValueError('Версия исходной формы письма не сохранена')
+        elif mode == 'approved_template':
+            from bis.models import DocumentTemplate
+
+            template_id = locked_basis.get('template_id')
+            template = db.get(DocumentTemplate, uuid.UUID(template_id)) if template_id else None
+            if template is None or template.organization_id != org_id:
+                raise ValueError('Исходный шаблон письма недоступен; выберите форму заново')
+            rendered = render_template(storage.get(template.file_key), template_context(data))
+            rendered = _complete_default_letter_template(rendered, data)
+            _verify_letter_file(rendered, data)
+            return rendered, locked_basis, data
+        elif mode == 'fresh_draft':
+            rendered = render_letter(data)
+            _verify_letter_file(rendered, data)
+            return rendered, locked_basis, data
+        else:
+            sample_id = (locked_basis.get('sample') or {}).get('id')
+            if not sample_id:
+                raise ValueError('Исходный образец письма недоступен; выберите форму заново')
+    if sample_id and form_version_id:
+        raise ValueError('Выберите одну форму или один образец')
+    basis = {'mode': 'approved_template', 'review_required': True}
+    file_bytes = None
+    if not sample_id:
+        try:
+            file_bytes = render_library_form(db, storage, org_id, 'letter', data, object_id,
+                organization_only=organization_only, version_id=form_version_id)
+            basis['library_form'] = db.info['used_library_form']
+            basis['mode'] = 'approved_library_form'
+        except MissingFormError:
+            if form_version_id:
+                raise
+    if file_bytes is None:
+        default = default_template(db, org_id, 'letter')
+        if default is not None and not sample_id:
+            file_bytes = render_template(storage.get(default.file_key), template_context(data))
+            file_bytes = _complete_default_letter_template(file_bytes, data)
+            basis['template_id'] = str(default.id)
+        else:
+            file_bytes, basis = adapt_layout(db, storage, org_id, 'letter', render_letter(data), data.subject, sample_id,
+                                            organization_only=organization_only)
+            if locked_basis is not None and basis.get('sha256') != locked_basis.get('sha256'):
+                raise ValueError('Исходный образец письма изменился; проверьте форму заново')
+            if organization_only and basis.get('sample') and basis['mode'] != 'sender_brand_and_styles':
+                raise ValueError('Не удалось перенести бланк из доступных писем организации. ' + basis['note'])
+            revised = reconcile_archive_identity(data, basis)
+            if revised is not data:
+                data = revised
+                file_bytes, rendered_basis = adapt_layout(db, storage, org_id, 'letter', render_letter(data),
+                    data.subject, basis['sample']['id'], organization_only=organization_only)
+                if rendered_basis['mode'] != 'sender_brand_and_styles':
+                    raise ValueError('Повторное заполнение архивного бланка не выполнено')
+    _verify_letter_file(file_bytes, data)
+    return file_bytes, basis, data
+
+
+def _complete_default_letter_template(content: bytes, data: LetterData) -> bytes:
+    """Keep older DOCX templates usable when they omit a body placeholder."""
+    import io
+
+    from docx import Document as Word
+
+    from bis.documents.common import docx_text
+
+    current = docx_text(content).casefold()
+    if not data.body or any(part[:20].casefold() in current for part in data.body if part.strip()):
+        return content
+    document = Word(io.BytesIO(content))
+    for paragraph in data.body:
+        document.add_paragraph(paragraph)
+    output = io.BytesIO()
+    document.save(output)
+    return output.getvalue()
+
+
+def _verify_letter_file(content: bytes, data: LetterData) -> None:
+    """Reject a broken DOCX or a template that silently dropped the letter body."""
+    import io
+    import re
+    from zipfile import BadZipFile, ZipFile
+
+    from bis.documents.common import docx_text
+
+    try:
+        with ZipFile(io.BytesIO(content)) as package:
+            if package.testzip() is not None:
+                raise ValueError('Созданный DOCX повреждён')
+        text = re.sub(r'\s+', ' ', docx_text(content)).casefold()
+    except BadZipFile as exc:
+        raise ValueError('Созданный DOCX повреждён') from exc
+    if not text.strip():
+        raise ValueError('Созданный DOCX пуст')
+    sentences = [re.sub(r'\s+', ' ', part).strip().casefold() for part in data.body if part.strip()]
+    if sentences and not any(sentence[:20] in text for sentence in sentences):
+        raise ValueError('Форма не заполнила текст письма; проверьте карту полей')
+
+
 def create_letter(
     db: Session, storage: Storage, *, org_id: uuid.UUID, data: LetterData, created_by: str,
     object_id: uuid.UUID | None = None, contract_id: uuid.UUID | None = None, sample_id: str | None = None,
-    require_organization_form: bool = False,
+    require_organization_form: bool = False, form_version_id: str | None = None,
+    organization_only: bool = False,
 ) -> Document:
     data.date = data.date or date.today()
     if not data.number:
@@ -201,37 +315,9 @@ def create_letter(
         org = db.get(Organization, org_id)
         pattern = (org.settings or {}).get("letter_number_format", "{seq}/{yy}") if org else "{seq}/{yy}"
         data.number = pattern.format(seq=seq, yy=f"{data.date.year % 100:02d}", yyyy=data.date.year)
-    from bis.documents.templates import default_template, render_template, template_context
-    from bis.services.document_authoring import adapt_layout, reconcile_archive_identity
-    from bis.services.library_forms import MissingFormError
-    from bis.services.library_forms import render as render_library_form
-
-    basis = {'mode': 'approved_template', 'review_required': True}
-    try:
-        if require_organization_form:
-            file_bytes = render_library_form(db, storage, org_id, 'letter', data, organization_only=True)
-            form = db.info['used_library_form']
-            basis['library_form'] = form
-        else:
-            file_bytes = render_with_org_template(db, storage, org_id, 'letter', data) if not sample_id else None
-    except MissingFormError:
-        file_bytes = None
-    if file_bytes is None:
-        default = default_template(db, org_id, 'letter')
-        if default is not None and not sample_id:
-            file_bytes = render_template(storage.get(default.file_key), template_context(data))
-        else:
-            file_bytes, basis = adapt_layout(db, storage, org_id, 'letter', render_letter(data), data.subject, sample_id,
-                                            organization_only=require_organization_form)
-            if require_organization_form and basis.get('sample') and basis['mode'] != 'sender_brand_and_styles':
-                raise ValueError('Не удалось перенести бланк из доступных писем организации. ' + basis['note'])
-            revised = reconcile_archive_identity(data, basis)
-            if revised is not data:
-                data = revised
-                file_bytes, rendered_basis = adapt_layout(db, storage, org_id, 'letter', render_letter(data),
-                    data.subject, basis['sample']['id'], organization_only=require_organization_form)
-                if rendered_basis['mode'] != 'sender_brand_and_styles':
-                    raise ValueError('Повторное заполнение архивного бланка не выполнено')
+    file_bytes, basis, data = render_letter_content(db, storage, org_id=org_id, data=data, object_id=object_id,
+        sample_id=sample_id, require_organization_form=require_organization_form,
+        form_version_id=form_version_id, organization_only=organization_only)
 
     title = f"Исх. № {data.number}: {data.subject[:200]}"
     return save_document(
@@ -239,6 +325,49 @@ def create_letter(
         file_bytes=file_bytes, file_name=f"Письмо_{data.number.replace('/', '-')}.docx", created_by=created_by,
         number=data.number, doc_date=data.date, object_id=object_id, contract_id=contract_id,
     )
+
+
+def revise_letter(db: Session, storage: Storage, doc: Document, changes: dict[str, Any], *, actor: str) -> Document:
+    """Re-render one existing draft; keep its identity, number, source choice and audit history."""
+    if doc.kind != 'letter' or doc.status != 'draft' or doc.source != 'generated':
+        raise ValueError('Редактировать можно только созданный черновик письма')
+    original = doc.data or {}
+    basis = (original.get('authoring') or {}).get('basis')
+    if not basis:
+        raise ValueError('Неизвестно происхождение формы письма; автоматическое изменение невозможно')
+    data = LetterData.model_validate(original)
+    allowed = {'subject', 'body', 'attachments', 'addressee', 'signer_name', 'signer_position', 'greeting', 'in_reply_to'}
+    if not changes or not set(changes) <= allowed:
+        raise ValueError('Нет допустимых изменений письма')
+    data = LetterData.model_validate({**data.model_dump(mode='python'), **changes})
+    content, revised_basis, data = render_letter_content(db, storage, org_id=doc.organization_id, data=data,
+        object_id=doc.object_id, locked_basis=basis)
+    import hashlib
+
+    old_digest = hashlib.sha256(storage.get(doc.file_key)).hexdigest()
+    previous = list(original.get('revisions') or [])
+    previous.append({'sha256': old_digest, 'changed_fields': sorted(changes), 'actor': actor})
+    evidence = list(original.get('field_evidence') or [])
+    for field, value in changes.items():
+        evidence = [row for row in evidence if row.get('field') != field]
+        from bis.services.source_values import value_record
+
+        evidence.append(value_record(field, value, 'document', source_type='user_correction',
+                                     status='needs_authority_review' if field in {'signer_name', 'signer_position'}
+                                            else 'user_confirmed', method='user'))
+    doc.file_key = storage.put(content, doc.file_name or 'Письмо.docx', prefix=f'documents/{doc.organization_id}')
+    doc.title = f'Исх. № {data.number}: {data.subject[:200]}'
+    doc.data = {**original, **data.model_dump(mode='json'),
+                'authoring': {**(original.get('authoring') or {}), 'basis': revised_basis},
+                'field_evidence': evidence, 'revisions': previous}
+    used = db.info.pop('used_library_form', None)
+    if used:
+        doc.data = {**doc.data, 'library_form': used}
+    audit(db, doc.organization_id, actor_type='user' if actor.startswith('user:') else 'agent', actor=actor,
+          action='document.revise', entity_type='document', entity_id=doc.id,
+          details={'changed_fields': sorted(changes), 'old_sha256': old_digest})
+    db.flush()
+    return doc
 
 
 def approve_document(db: Session, doc: Document, user: User) -> Document:

@@ -69,6 +69,32 @@ class Assignment(BaseModel):
     object_id: uuid.UUID | None = None
 
 
+class ClassificationIn(BaseModel):
+    category: str = Field(min_length=1, max_length=50)
+
+
+@router.patch('/versions/{version_id}/classification')
+def confirm_classification(version_id: uuid.UUID, body: ClassificationIn,
+                           db: Session = Depends(get_db), user: User = Depends(require('settings:write'))):
+    from bis.services.source_classification import CATEGORIES
+
+    if body.category not in CATEGORIES:
+        raise HTTPException(400, 'Неизвестное назначение документа')
+    version, item, connection = version_owned(db, user, version_id, write=True, lock=True)
+    _check_review_project(db, connection)
+    classification = {'category': body.category, 'method': 'user', 'status': 'confirmed',
+                      'confirmed_by': str(user.id), 'confirmed_at': dt.datetime.now(dt.UTC).isoformat()}
+    version.mapping = {**(version.mapping or {}), 'classification': classification}
+    if version.document_id:
+        document = db.get(Document, version.document_id)
+        if document:
+            document.data = {**(document.data or {}), 'classification': classification}
+    audit(db, user.organization_id, actor_type='user', actor=str(user.id), action='library.classification_confirm',
+          entity_type='library_version', entity_id=version.id, details={'category': body.category})
+    db.commit()
+    return classification
+
+
 def can_manage_knowledge(user):
     return user.is_platform_admin or (bool(os.environ.get('BIS_LOCAL_DIR')) and user.role == 'admin')
 
@@ -357,7 +383,8 @@ def prepare(version_id: uuid.UUID, kind: Literal['aosr', 'aook', 'letter'] | Non
     v, item, _ = version_owned(db, user, version_id, write=True, lock=True)
     if v.approved_at:
         raise HTTPException(409, 'Эта версия уже подтверждена; сначала отмените подтверждение')
-    v.mapping = mapping.model_dump(exclude_none=True)
+    v.mapping = {**mapping.model_dump(exclude_none=True),
+                 'classification': (v.mapping or {}).get('classification')}
     db.commit()
     _, places = forms.targets(raw, item.relative_path)
     return {**v.mapping, "targets": places}
@@ -638,6 +665,8 @@ def approve(version_id: uuid.UUID, body: Approval, db: Session = Depends(get_db)
     except (ValueError, OSError) as exc:
         raise HTTPException(400, str(exc)) from exc
     payload = mapping.model_dump(exclude_none=True)
+    if (v.mapping or {}).get('classification'):
+        payload['classification'] = v.mapping['classification']
     if mapping.profile in forms.DOCX_PROFILES:
         payload['layout_key'] = docx_review.fingerprint(raw, example=any(entry.mode == 'span' for entry in mapping.entries))
     v.form_kind, v.mapping, v.approved_at, v.approved_by_id = body.kind, payload, dt.datetime.now(dt.UTC), user.id

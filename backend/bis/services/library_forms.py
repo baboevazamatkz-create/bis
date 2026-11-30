@@ -686,7 +686,7 @@ def filled(data, filename, mapping, values, *, target_values=None):
     return out.getvalue()
 
 
-def select_form(db, org_id, kind, object_id=None, *, organization_only=False, profile=None):
+def select_form(db, org_id, kind, object_id=None, *, organization_only=False, profile=None, version_id=None):
     scope = bind_context(db, org_id, object_id) if object_id else db.info.get('source_context') or bind_context(db, org_id)
     if scope.organization_id != org_id:
         scope = bind_context(db, org_id, object_id)
@@ -702,7 +702,23 @@ def select_form(db, org_id, kind, object_id=None, *, organization_only=False, pr
             raise MissingFormError('Для редактируемого черновика требуется подтверждённый бланк DOCX')
     if organization_only:
         choices = [(version, level) for version, level in choices if level == 'organization']
+    if version_id is not None:
+        chosen = [version for version, _ in choices if str(version.id) == str(version_id)]
+        if len(chosen) != 1:
+            raise ValueError('Выбранная форма недоступна, отозвана или не подтверждена для этого проекта')
+        return chosen[0]
+    from bis.models import ConstructionObject, Organization
+
+    preferred = None
+    if scope.object_id and not organization_only:
+        project = db.get(ConstructionObject, scope.object_id)
+        preferred = ((project.extra or {}).get('preferred_forms') or {}).get(kind) if project else None
+    if not preferred:
+        org = db.get(Organization, org_id)
+        preferred = ((org.settings or {}).get('preferred_forms') or {}).get(kind) if org else None
     if not choices:
+        if preferred:
+            raise ValueError('Сохранённая предпочтительная форма недоступна или отозвана; проверьте выбор')
         if organization_only:
             raise MissingFormError('В базе организации нет подтверждённой формы письма.')
         raise MissingFormError('Нет подтверждённой формы ' + kind.upper() + ' в подключённых библиотеках')
@@ -714,13 +730,19 @@ def select_form(db, org_id, kind, object_id=None, *, organization_only=False, pr
     rank = {'project': 0, 'organization': 1, 'knowledge': 2}
     best = min(rank[level] for _, level in choices)
     found = [v for v, level in choices if rank[level] == best]
+    if preferred and preferred.get('level') == next(level for _, level in choices if rank[level] == best):
+        selected = [v for v in found if str(v.id) == preferred.get('version_id') and v.sha256 == preferred.get('sha256')]
+        if len(selected) != 1:
+            raise ValueError('Сохранённая предпочтительная форма изменилась или отозвана; подтвердите выбор заново')
+        return selected[0]
     if len(found) != 1:
         raise ValueError('Найдено несколько подтверждённых форм; выберите форму в задании')
     return found[0]
 
 
-def render(db, storage, org_id, kind, data, object_id=None, *, organization_only=False, profile=None):
-    version = select_form(db, org_id, kind, object_id, organization_only=organization_only, profile=profile)
+def render(db, storage, org_id, kind, data, object_id=None, *, organization_only=False, profile=None, version_id=None):
+    version = select_form(db, org_id, kind, object_id, organization_only=organization_only, profile=profile,
+                          version_id=version_id)
     item = db.get(LibraryFile, version.file_id)
     mapping = Mapping.model_validate(version.mapping)
     original = storage.get(version.file_key)

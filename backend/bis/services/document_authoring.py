@@ -48,6 +48,7 @@ def examples(db, org_id, document_type, purpose='', limit=5):
     if kind == 'letter':
         outgoing_ids = [doc_id for doc_id, path in library_paths.items() if OUTGOING.search(path)]
         predicates.append(Document.id.in_(outgoing_ids))
+        predicates.append(func.jsonb_extract_path_text(Document.data, 'classification', 'category') == 'letter_example')
     lookup_terms = (*terms, 'уважаемый') if kind == 'letter' else terms
     matching = select(KnowledgeSource.document_id).join(KnowledgeChunk, KnowledgeChunk.source_id == KnowledgeSource.id).where(
         KnowledgeSource.organization_id == org_id, or_(*(KnowledgeChunk.tsv.op('@@')(
@@ -63,6 +64,12 @@ def examples(db, org_id, document_type, purpose='', limit=5):
         .order_by(Document.created_at.desc()).limit(60)).all()
     found = []
     for doc in docs:
+        classification = (doc.data or {}).get('classification') or {}
+        classified = classification.get('category') if classification.get('status') == 'confirmed' else None
+        if kind == 'letter' and classified in ('blank_form', 'filled_template', 'contract', 'appointment_order',
+                                               'organization_details', 'workflow_rule', 'project_document', 'other'):
+            # A form needs a reviewed map; a document of another purpose is not a letter example.
+            continue
         level = (doc.data or {}).get('library_scope') or ('project' if doc.object_id else 'organization')
         found.append({'id': str(doc.id), 'reference_type': 'document', 'title': doc.title, 'kind': doc.kind,
             'level': level, 'file_name': doc.file_name or '', '_file_key': doc.file_key,
@@ -72,7 +79,7 @@ def examples(db, org_id, document_type, purpose='', limit=5):
     versions = db.execute(select(LibraryVersion, LibraryFile, LibraryConnection.level).join(LibraryFile,
         LibraryFile.id == LibraryVersion.file_id).join(LibraryConnection, LibraryConnection.id == LibraryFile.connection_id)
         .where(LibraryVersion.id.in_(active_versions(scope)), LibraryVersion.document_id.is_(None),
-               LibraryVersion.form_kind == kind).limit(30)).all()
+               LibraryVersion.form_kind == kind, LibraryVersion.approved_at.is_not(None)).limit(30)).all()
     for version, item, level in versions:
         found.append({'id': str(version.id), 'reference_type': 'library_version', 'title': item.relative_path,
             'kind': kind, 'level': level, 'file_name': item.relative_path, '_file_key': version.file_key,

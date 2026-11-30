@@ -18,6 +18,7 @@ EXECUTIVE = {
     'aook': re.compile(r'\bаоок\b|акт\w*\s+(?:освидетельствования\s+)?ответственных\s+конструкций', re.I),
 }
 CONTINUE = re.compile(r'^(да[.! ]*$|сделай[.! ]*$|созда[йт].*(?:из того|что есть)|.*(?:где|покажи|скачай|пришли|дай).*(?:файл|черновик)|(?:продолж|додел|оформ|остальн|используй|по нашей форме))', re.I)
+EDIT = re.compile(r'^\s*(?:добавь|добавьте|поменяй|поменяйте|исправь|исправьте|измени|измените|оформи\s+нормально)\b', re.I)
 ORGANIZATION_FORM = re.compile(r'\bпо\s+(?:(?:нашей|нашему|утвержд[её]нной|утвержд[её]нному)\s+)*(?:форме|бланку|шаблону)\b', re.I)
 CUSTOMER = re.compile(r'\bзаказчик(?:у|а|ом|е|ам|ов|ами|ах)?\b', re.I)
 
@@ -29,7 +30,8 @@ def intent(text):
 
     task_text = text[ASK_ACT.search(text).end():]
     target = re.split(r'\b(?:на основании|на основе|используя)\b', task_text, maxsplit=1, flags=re.I)[0]
-    typed_targets = {**EXECUTIVE, 'scheme': re.compile(r'исполнительн\w+\s+схем', re.I),
+    typed_targets = {**EXECUTIVE, 'letter': re.compile(r'уведомлени\w*', re.I),
+                     'scheme': re.compile(r'исполнительн\w+\s+схем', re.I),
                      'remarks': re.compile(r'ведомост\w*\s+замечан', re.I)}
     candidates = [(match.start(), kind) for kind, pattern in typed_targets.items() if (match := pattern.search(target))]
     for kind, words in TYPES.items():
@@ -60,9 +62,10 @@ def prepare(ctx, user_text, previous, rows, form_version_id=None):
                                      provider='artifact_ledger', model='cancelled-task')
     allow_affirmation = bool(meta.get('awaits_draft_permission'))
     same_request = bool(state and ' '.join(user_text.casefold().split()) == ' '.join(state['request'].casefold().split()))
+    continuing_edit = bool(state and state.get('status') == 'created' and EDIT.search(user_text))
     followup = bool(same_request or AFFIRM.fullmatch(user_text.strip()) or user_text.strip(' .!?').casefold() == 'пришли'
-                    or PARTIAL.search(user_text) or CONTINUE.search(user_text.strip()))
-    if kind and not same_request:
+                    or PARTIAL.search(user_text) or CONTINUE.search(user_text.strip()) or continuing_edit)
+    if kind and not same_request and not continuing_edit:
         state = {'kind': kind, 'request': user_text, 'status': 'pending', 'document_ids': [],
                  'organization_id': str(ctx.org_id), 'object_id': project,
                  'expected': 'downloadable_document', 'allow_incomplete': bool(PARTIAL.search(user_text))}
@@ -86,11 +89,11 @@ def prepare(ctx, user_text, previous, rows, form_version_id=None):
         state = {}
     ctx.draft_task = state
     request = state.get('request', '')
-    ctx.db.info['require_organization_letter_form'] = state.get('kind') == 'letter' and bool(
-        ORGANIZATION_FORM.search(request) or CUSTOMER.search(request))
+    ctx.db.info['require_organization_letter_form'] = state.get('kind') == 'letter'
+    ctx.db.info['organization_letter_form_explicit'] = bool(ORGANIZATION_FORM.search(request))
     if not state:
         return user_text, None
-    if state.get('status') in ('created', 'artifact_unavailable') and followup:
+    if state.get('status') in ('created', 'artifact_unavailable') and followup and not continuing_edit:
         from bis.agents.builtin_tools import _doc_ref
 
         refs = [_doc_ref(doc) | {'created': True} for ref in state.get('document_ids', [])
@@ -100,6 +103,9 @@ def prepare(ctx, user_text, previous, rows, form_version_id=None):
                                          agent=ctx.agent_name, documents=refs, provider='artifact_ledger', model='stored-file')
         return user_text, AgentResult(text='Ранее сохранённый файл сейчас недоступен. Для создания нового черновика поставьте новое поручение.',
                                      agent=ctx.agent_name, provider='artifact_ledger', model='unavailable')
+    if continuing_edit and state.get('document_ids'):
+        return (user_text + '\nИзмени существующий черновик ' + ', '.join(state['document_ids']) +
+                ' через инструмент правки; не создавай второй документ.'), None
     if state['kind'] in EXECUTIVE and (getattr(ctx, 'workspace', None) == 'executive' or state.get('allow_incomplete')):
         chosen = re.search(r'(?i)форма?\w*\s+([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\b', user_text)
         if form_version_id or chosen:
@@ -113,7 +119,8 @@ def prepare(ctx, user_text, previous, rows, form_version_id=None):
 
 
 DOCUMENT_TOOLS = {
-    'create_letter_draft': 'letter', 'create_aosr_draft': 'aosr', 'create_aook_draft': 'aook',
+    'create_letter_draft': 'letter', 'revise_letter_draft': 'letter',
+    'create_aosr_draft': 'aosr', 'create_aook_draft': 'aook',
     'create_executive_scheme': 'scheme', 'create_remarks_sheet': 'remarks',
 }
 
@@ -123,6 +130,8 @@ def incompatible_tool(task, name, arguments):
     if not expected:
         return None
     actual = DOCUMENT_TOOLS.get(name)
+    if task.get('status') == 'created' and name in ('create_letter_draft', 'create_document_draft'):
+        return 'Это правка существующего черновика. Используй инструмент изменения файла.'
     if name == 'create_document_draft':
         from bis.services.document_authoring import canonical_type
 
@@ -132,6 +141,8 @@ def incompatible_tool(task, name, arguments):
             return None
         if expected == 'administrative':
             return None
+        if expected in ('letter', 'aosr', 'aook') and actual == expected:
+            return f'Для {expected} используй профильный инструмент: он проверяет источники, форму и файл.'
     if name == 'prepare_executive_package' and expected not in ('administrative', 'package'):
         return 'Комплект работ формируется по отдельному поручению о выполненной работе'
     if actual and actual != expected:
@@ -183,7 +194,8 @@ def finalize(ctx, result, effective_request):
     for ref in attempted:
         doc = verified_document(ctx, ref, ctx.draft_task)
         if doc is not None:
-            refs.append(_doc_ref(doc) | {'created': True, 'basis': (doc.data or {}).get('authoring', {}).get('basis')})
+            refs.append(_doc_ref(doc) | {'created': True, 'basis': (doc.data or {}).get('authoring', {}).get('basis'),
+                                         'field_evidence': (doc.data or {}).get('field_evidence', [])})
     if refs:
         # A read source is not the file just requested by the user.
         result.documents = refs
