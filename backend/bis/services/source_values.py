@@ -98,3 +98,32 @@ def aosr_evidence(project, data, *, form=None):
                                  source_id=form['version_id'], source_version=form['sha256'],
                                  status='approved', method='mapping'))
     return rows
+
+
+def administrative_evidence(org, project, *, subject, paragraphs, fields, signer_name,
+                            signer_position, basis):
+    """Record the origin of every value in a generic administrative draft.
+
+    Tool arguments are proposals, never confirmed registry facts or authority.
+    An archive example contributes layout only.
+    """
+    rows = [value_record('sender', org.name, 'organization', source_type='organization_card',
+                         source_id=org.id, source_version=org.updated_at, status='registry', method='card')]
+    if project:
+        rows.append(value_record('project', project.name, 'project', source_type='project_card',
+                                 source_id=project.id, source_version=project.updated_at,
+                                 status='registry', method='card'))
+    for field, value in [('subject', subject), ('body', paragraphs), *sorted(fields.items())]:
+        rows.append(value_record(field, value, 'document', source_type='draft_request',
+                                 status='needs_review', method='model'))
+    for field, value in [('signer_name', signer_name), ('signer_position', signer_position)]:
+        rows.append(value_record(field, value, 'person',
+                                 source_type='draft_request' if value else 'unresolved',
+                                 status='needs_authority_review' if value else 'missing',
+                                 method='model' if value else 'application'))
+    sample = basis.get('sample') or {}
+    rows.append(value_record('form', sample.get('title') or basis.get('mode'), 'document',
+                             source_type=basis.get('mode', 'unresolved'),
+                             source_id=basis.get('template_id') or sample.get('id'),
+                             source_version=basis.get('sha256'), status='needs_review', method='layout'))
+    return rows

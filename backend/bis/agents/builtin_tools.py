@@ -126,8 +126,12 @@ def find_documents(ctx: AgentContext, args: FindDocumentsArgs) -> dict:
     def allowed(stmt):
         stmt = stmt.where(Document.organization_id == ctx.org_id)
         if ctx.db.info.get('authoring_sources_only'):
+            from bis.services.library_access import bind_context, document_predicate
+
+            scope = ctx.db.info.get('source_context') or bind_context(ctx.db, ctx.org_id)
             stmt = stmt.where(Document.status.notin_(['replaced', 'cancelled', 'rejected']),
-                              or_(Document.source != 'generated', Document.status.in_(['approved', 'signed'])))
+                              or_(Document.source != 'generated', Document.status.in_(['approved', 'signed'])),
+                              document_predicate(scope))
         if ctx.workspace == "executive" or args.workspace == "executive":
             from bis.modules.executive import DOCUMENT_KINDS, SOURCE_KINDS
 
@@ -426,11 +430,13 @@ def data_coverage(ctx: AgentContext, args: EmptyArgs) -> dict:
     return coverage(ctx.db, ctx.org_id)
 
 
-@tool("get_organization_info", "Реквизиты своей организации и подписант по умолчанию.", scopes=("registry:read",))
+@tool("get_organization_info", "Реквизиты своей организации и предпочтительный подписант. "
+      "Предпочтение не подтверждает полномочия: для подписи проверяй действующее назначение.", scopes=("registry:read",))
 def get_organization_info(ctx: AgentContext, args: EmptyArgs) -> dict:
     org = ctx.db.get(Organization, ctx.org_id)
     return {"name": org.name, "inn": org.inn, "kpp": org.kpp, "ogrn": org.ogrn, "address": org.address,
-            "phone": org.phone, "email": org.email, "default_signer": (org.settings or {}).get("default_signer")}
+            "phone": org.phone, "email": org.email, "default_signer": (org.settings or {}).get("default_signer"),
+            "default_signer_authority_confirmed": False}
 
 
 # --- документы ----------------------------------------------------------------------------------

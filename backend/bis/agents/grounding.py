@@ -26,11 +26,16 @@ def authoring_sources(ctx, tools, request):
         return ''
     scope = ctx.db.info.get('source_context') or bind_context(ctx.db, ctx.org_id)
     ctx.db.info['source_context'] = replace(scope, strict=True)
-    plan = [
-        ('task', request, None),
-        ('parties', 'реквизиты заказчик подрядчик стороны договора', 'contract'),
-        ('authority', 'назначить ответственный полномочия подписант', 'order'),
-    ]
+    kind = (ctx.draft_task or {}).get('kind') if hasattr(ctx, 'draft_task') else None
+    plan = [('task', request, None)]
+    if kind == 'letter' or (not kind and re.search(r'письм|уведомлени|претензи', request, re.I)):
+        plan.extend([('parties', 'реквизиты заказчик подрядчик стороны договора', 'contract'),
+                     ('authority', 'назначить ответственный полномочия подписант', 'order')])
+    elif kind == 'aosr' or (not kind and re.search(r'аоср|скрыт\w* работ', request, re.I)):
+        plan.extend([('design', 'рабочая документация чертежи проект работ', 'project_doc'),
+                     ('quality', 'материалы сертификаты испытания протоколы', 'certificate')])
+    else:
+        plan.append(('authority', 'назначить ответственный полномочия подписант', 'order'))
     report = {'organization_id': str(ctx.org_id),
               'object_id': str(scope.object_id) if scope.object_id else None,
               'searches': [], 'documents': [], 'gaps': []}

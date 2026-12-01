@@ -41,7 +41,20 @@ def test_sources_find_contract_and_preserve_project_scope(db, demo):
     assert str(original.id) in read_ids
     assert str(hidden.id) not in read_ids
     assert str(generated.id) not in read_ids
+    search_results = [entry['result'] for entry in ctx.evidence if entry['tool'] == 'find_documents']
+    assert str(hidden.id) not in str(search_results)
+    assert str(generated.id) not in str(search_results)
     assert all(row['document'].get('source_sha256') for row in report['documents'])
     assert 'ООО Контроль' in output
     assert not ctx.documents
     assert any(t['phase'] == 'authoring_sources' for t in ctx.trace)
+
+
+def test_aosr_source_plan_reads_design_and_quality_not_letter_contracts(db, demo):
+    ctx = context(db, demo)
+    ctx.draft_task = {'kind': 'aosr'}
+    tools = {t.name: t for t in (find_documents, get_document, get_organization_info)}
+    authoring_sources(ctx, tools, 'Подготовь АОСР по армированию плиты')
+    purposes = [item['purpose'] for item in db.info['authoring_source_report']['searches']]
+    assert set(purposes) == {'task', 'design', 'quality'}
+    assert purposes[0] == 'task'

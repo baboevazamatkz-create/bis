@@ -22,7 +22,8 @@ const evidenceField: Record<string, string> = {
   sender: 'Отправитель', addressee: 'Адресат', contract: 'Договор', project: 'Проект',
   sender_inn: 'ИНН отправителя', sender_kpp: 'КПП отправителя',
   sender_ogrn: 'ОГРН отправителя', sender_address: 'Адрес отправителя',
-  form: 'Форма', signer: 'Подписант', subject: 'Тема', body: 'Текст',
+  form: 'Форма', signer: 'Подписант', signer_name: 'Подписант',
+  signer_position: 'Должность подписанта', subject: 'Тема', body: 'Текст',
 };
 const evidenceSource: Record<string, string> = {
   organization_card: 'карточка организации', project_card: 'карточка проекта',
@@ -30,6 +31,8 @@ const evidenceSource: Record<string, string> = {
   appointment: 'приказ о назначении', approved_library_form: 'подтверждённая форма',
   model_proposal: 'предложение модели', user_correction: 'исправление пользователя',
   unresolved: 'источник не определён', draft_request: 'текущий черновик',
+  registered_template: 'шаблон организации', fresh_draft: 'новый черновик',
+  styles_only: 'оформление архивного образца', sender_brand_and_styles: 'бланк архивного образца',
 };
 
 const SUGGESTIONS = [

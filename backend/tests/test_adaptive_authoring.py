@@ -433,6 +433,41 @@ def test_new_administrative_type_needs_no_new_template_code(db, demo):
     assert ctx.draft_task['kind'] == 'Служебное заключение'
 
 
+def test_generic_draft_does_not_promote_default_signer_or_model_values(db, demo):
+    from bis.agents.tools_authoring import DraftArgs, create_document_draft
+
+    demo.settings = {**(demo.settings or {}), 'default_signer': {'name': 'Устаревший подписант',
+                                                                  'position': 'Директор'}}
+    db.flush()
+    ctx = context(db, demo)
+    result = create_document_draft.handler(ctx, DraftArgs(document_type='служебная записка',
+        subject='Проверка полномочий', paragraphs=['Проверить проектный договор.']))
+    created = db.get(Document, uuid.UUID(result['id']))
+    word = Word(io.BytesIO(ctx.storage.get(created.file_key)))
+    content = '\n'.join(paragraph.text for paragraph in word.paragraphs)
+    assert 'Устаревший подписант' not in content
+    assert '[Подписант: уточнить]' in content
+    records = {row['field']: row for row in created.data['field_evidence']}
+    assert records['sender']['status'] == 'registry'
+    assert records['subject']['status'] == 'needs_review'
+    assert records['body']['status'] == 'needs_review'
+    assert records['signer_name']['status'] == 'missing'
+    assert any('Полномочия' in issue['message'] for issue in created.issues)
+
+
+def test_proposed_administrative_signer_requires_review(db, demo):
+    from bis.agents.tools_authoring import DraftArgs, create_document_draft
+
+    ctx = context(db, demo)
+    result = create_document_draft.handler(ctx, DraftArgs(document_type='приказ',
+        subject='О работах', paragraphs=['Начать работы.'], signer_name='Иванов И.И.',
+        signer_position='Директор'))
+    created = db.get(Document, uuid.UUID(result['id']))
+    records = {row['field']: row for row in created.data['field_evidence']}
+    assert records['signer_name']['status'] == 'needs_authority_review'
+    assert records['signer_position']['status'] == 'needs_authority_review'
+
+
 def test_examples_are_discovered_in_indexed_text_even_with_arbitrary_file_names(db, demo):
     from bis.rag.ingest import ingest_text
     original = sample(db, demo)
