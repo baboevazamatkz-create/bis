@@ -140,6 +140,258 @@ def test_customer_letter_requires_organization_form_by_default():
     assert ctx.db.info['require_organization_letter_form']
 
 
+def test_official_letter_without_form_words_still_looks_for_approved_form():
+    from bis.agents.authoring_tasks import prepare
+
+    ctx = SimpleNamespace(db=SimpleNamespace(info={}), org_id='org', draft_task={})
+    prepare(ctx, 'Подготовь официальное письмо о переносе сроков', None, [])
+    assert ctx.draft_task['kind'] == 'letter'
+    assert ctx.db.info['require_organization_letter_form']
+
+
+def test_aosr_request_cannot_be_replaced_by_order(db, demo):
+    from bis.agents.authoring_tasks import prepare
+    from bis.agents.tools_authoring import create_document_draft
+
+    ctx = context(db, demo)
+    prepare(ctx, 'Подготовь АОСР по загруженным документам на армирование плиты', None, [])
+    assert ctx.draft_task['kind'] == 'aosr'
+    result, error = create_document_draft.run(ctx, {
+        'document_type': 'приказ', 'subject': 'Назначение представителей для подготовки АОСР',
+        'paragraphs': ['Назначить ответственных лиц.'],
+    })
+    assert error and 'aosr' in result and 'order' in result
+    assert not db.info.get('request_created_documents')
+
+
+def test_letter_cannot_bypass_form_selection_with_generic_document_tool(db, demo):
+    from bis.agents.authoring_tasks import prepare
+    from bis.agents.tools_authoring import create_document_draft
+
+    ctx = context(db, demo)
+    prepare(ctx, 'Подготовь письмо заказчику', None, [])
+    result, error = create_document_draft.run(ctx, {
+        'document_type': 'письмо', 'subject': 'О сроках', 'paragraphs': ['Просим продлить срок.'],
+    })
+    assert error and 'профильный инструмент' in result
+    assert not db.info.get('request_created_documents')
+
+
+def test_switching_project_drops_previous_letter_task(db, demo):
+    from bis.agents.authoring_tasks import prepare
+    from bis.models import ConstructionObject
+    from bis.services.library_access import bind_context
+
+    first = ConstructionObject(organization_id=demo.id, name='Первый объект')
+    second = ConstructionObject(organization_id=demo.id, name='Второй объект')
+    db.add_all([first, second])
+    db.flush()
+    ctx = context(db, demo)
+    bind_context(db, demo.id, second.id)
+    previous = SimpleNamespace(meta={'context': {'draft_task': {
+        'kind': 'letter', 'request': 'Письмо заказчику первого объекта', 'status': 'created',
+        'organization_id': str(demo.id), 'object_id': str(first.id), 'document_ids': [str(uuid.uuid4())]}}})
+    effective, result = prepare(ctx, 'Добавь договор', previous, [])
+    assert result is None
+    assert effective == 'Добавь договор'
+    assert ctx.draft_task == {}
+
+
+def test_letter_joins_project_customer_contract_and_sender_with_sources(db, demo):
+    from bis.agents.builtin_tools import LetterArgs, create_letter_draft
+    from bis.models import ConstructionObject, Contract, Counterparty
+    from bis.services.library_access import bind_context
+
+    customer = Counterparty(organization_id=demo.id, name='ООО Заказчик', inn='7700000000')
+    project = ConstructionObject(organization_id=demo.id, name='Учебный объект', developer_id=None)
+    db.add_all([customer, project])
+    db.flush()
+    project.developer_id = customer.id
+    contract = Contract(organization_id=demo.id, object_id=project.id, counterparty_id=customer.id,
+                        kind='general', our_role='contractor', number='15')
+    db.add(contract)
+    db.flush()
+    bind_context(db, demo.id, project.id)
+    ctx = context(db, demo)
+    ctx.focus['object'] = str(project.id)
+    ctx.draft_task = {'kind': 'letter', 'request': 'Подготовь письмо заказчику об изменении сроков'}
+    result = create_letter_draft.handler(ctx, LetterArgs(subject='О сроках', body=['Просим рассмотреть продление.']))
+    created = db.get(Document, uuid.UUID(result['id']))
+    assert created.contract_id == contract.id
+    assert 'ООО Заказчик' in created.data['addressee']
+    fields = {item['field']: item for item in created.data['field_evidence']}
+    assert fields['sender']['source']['id'] == str(demo.id)
+    assert fields['addressee']['source']['id'] == str(customer.id)
+    assert fields['contract']['source']['id'] == str(contract.id)
+    assert fields['signer']['status'] in ('missing', 'needs_authority_review')
+    mistaken = create_letter_draft.handler(ctx, LetterArgs(subject='О сроках', body=['Просим продлить срок.'],
+        addressee=['ООО Неизвестный адресат']))
+    corrected = db.get(Document, uuid.UUID(mistaken['id']))
+    assert corrected.data['addressee'] == ['ООО Заказчик']
+    assert next(row for row in corrected.data['field_evidence'] if row['field'] == 'addressee')['source']['id'] == str(customer.id)
+
+
+def test_confirmed_project_card_correction_is_reused_by_next_letter(client, auth, db, demo):
+    from bis.agents.builtin_tools import LetterArgs, create_letter_draft
+    from bis.models import ConstructionObject, Counterparty
+    from bis.services.library_access import bind_context
+
+    old = Counterparty(organization_id=demo.id, name='Старый адресат')
+    correct = Counterparty(organization_id=demo.id, name='Подтверждённый заказчик')
+    project = ConstructionObject(organization_id=demo.id, name='Учебный проект')
+    db.add_all([old, correct, project])
+    db.flush()
+    project.developer_id = old.id
+    db.commit()
+    bind_context(db, demo.id, project.id)
+    ctx = context(db, demo)
+    ctx.focus['object'] = str(project.id)
+    ctx.draft_task = {'kind': 'letter', 'request': 'Подготовь письмо заказчику'}
+    first = create_letter_draft.handler(ctx, LetterArgs(subject='О сроках', body=['Первый текст.']))
+    assert db.get(Document, uuid.UUID(first['id'])).data['addressee'] == ['Старый адресат']
+
+    updated = client.patch(f'/api/objects/{project.id}', headers=auth, json={'developer_id': str(correct.id)})
+    assert updated.status_code == 200, updated.text
+    db.expire_all()  # A new chat request opens a fresh session and re-reads the confirmed card.
+    second = create_letter_draft.handler(ctx, LetterArgs(subject='О сроках', body=['Второй текст.']))
+    saved = db.get(Document, uuid.UUID(second['id']))
+    assert saved.data['addressee'] == ['Подтверждённый заказчик']
+    assert next(row for row in saved.data['field_evidence'] if row['field'] == 'addressee')['source']['id'] == str(correct.id)
+
+
+def test_missing_recipient_is_explicit_in_draft_and_evidence(db, demo):
+    from bis.agents.builtin_tools import LetterArgs, create_letter_draft
+
+    ctx = context(db, demo)
+    result = create_letter_draft.handler(ctx, LetterArgs(subject='О сроках', body=['Текст без выдуманных данных.']))
+    created = db.get(Document, uuid.UUID(result['id']))
+    assert created.data['addressee'] == ['[Адресат: уточнить по договору]']
+    recipient = next(item for item in created.data['field_evidence'] if item['field'] == 'addressee')
+    assert recipient['status'] == 'missing'
+
+
+def test_new_valid_signing_appointment_replaces_expired_one(db, demo):
+    from datetime import date
+
+    from bis.agents.builtin_tools import LetterArgs, create_letter_draft
+    from bis.models import Appointment, ConstructionObject, Person
+
+    project = ConstructionObject(organization_id=demo.id, name='Учебная площадка')
+    old = Person(organization_id=demo.id, full_name='Старый Подписант', position='Директор')
+    current = Person(organization_id=demo.id, full_name='Новый Подписант', position='Руководитель')
+    db.add_all([project, old, current])
+    db.flush()
+    db.add_all([
+        Appointment(organization_id=demo.id, object_id=project.id, person_id=old.id, role='organization_signer',
+                    order_number='1', valid_to=date(2024, 12, 31)),
+        Appointment(organization_id=demo.id, object_id=project.id, person_id=current.id, role='organization_signer',
+                    order_number='2', valid_from=date(2025, 1, 1)),
+    ])
+    db.flush()
+    ctx = context(db, demo)
+    ctx.focus['object'] = str(project.id)
+    result = create_letter_draft.handler(ctx, LetterArgs(subject='О ходе работ', body=['Текст.']))
+    created = db.get(Document, uuid.UUID(result['id']))
+    assert created.data['signer_name'] == 'Новый Подписант'
+    signer = next(item for item in created.data['field_evidence'] if item['field'] == 'signer')
+    assert signer['status'] == 'confirmed_authority' and signer['source']['version'] == '2'
+
+
+def test_conflicting_signing_appointments_leave_placeholder(db, demo):
+    from bis.agents.builtin_tools import LetterArgs, create_letter_draft
+    from bis.models import Appointment, ConstructionObject, Person
+
+    project = ConstructionObject(organization_id=demo.id, name='Объект с конфликтом')
+    people = [Person(organization_id=demo.id, full_name=name, position='Директор')
+              for name in ('Первый Подписант', 'Второй Подписант')]
+    db.add_all([project, *people])
+    db.flush()
+    for number, person in enumerate(people, 1):
+        db.add(Appointment(organization_id=demo.id, object_id=project.id, person_id=person.id,
+                           role='organization_signer', order_number=str(number)))
+    db.flush()
+    ctx = context(db, demo)
+    ctx.focus['object'] = str(project.id)
+    result = create_letter_draft.handler(ctx, LetterArgs(subject='О работах', body=['Текст.']))
+    created = db.get(Document, uuid.UUID(result['id']))
+    assert created.data['signer_name'] == '[Подписант: уточнить]'
+    signer = next(item for item in created.data['field_evidence'] if item['field'] == 'signer')
+    assert signer['status'] == 'conflict' and len(signer['conflicts']) == 2
+
+
+def test_followup_edits_same_letter_and_retains_its_form(db, demo):
+    from sqlalchemy import func, select
+
+    from bis.agents.builtin_tools import LetterArgs, create_letter_draft, revise_letter_draft
+
+    sample(db, demo, brand='BRAND')
+    ctx = context(db, demo)
+    first = create_letter_draft.handler(ctx, LetterArgs(subject='О сроках', body=['Первоначальный текст.']))
+    document = db.get(Document, uuid.UUID(first['id']))
+    old_key, number = document.file_key, document.number
+    ctx.draft_task = {'kind': 'letter', 'status': 'created', 'document_ids': [str(document.id)]}
+    count = db.scalar(select(func.count()).select_from(Document).where(Document.organization_id == demo.id))
+    revised, error = revise_letter_draft.run(ctx, {'add_attachments': ['График работ на 2 л.']})
+    assert not error, revised
+    db.refresh(document)
+    assert document.file_key != old_key and document.number == number
+    assert db.scalar(select(func.count()).select_from(Document).where(Document.organization_id == demo.id)) == count
+    word = Word(io.BytesIO(ctx.storage.get(document.file_key)))
+    assert 'График работ на 2 л.' in '\n'.join(p.text for p in word.paragraphs)
+    with ZipFile(io.BytesIO(ctx.storage.get(document.file_key))) as package:
+        xml = '\n'.join(package.read(name).decode() for name in package.namelist() if name.endswith('.xml'))
+    assert 'BRAND' in xml
+    assert document.data['revisions'][-1]['changed_fields'] == ['attachments']
+
+
+def test_chat_add_attachments_then_send_file_reuses_draft(client, auth, db, demo):
+    sample(db, demo, brand='BRAND')
+    db.commit()
+    llm = ScriptedProvider([
+        Message(role='assistant', tool_calls=[ToolCall('create', 'create_letter_draft',
+            {'subject': 'О сроках', 'body': ['Просим продлить срок.']})]),
+        'Письмо создано.',
+        Message(role='assistant', tool_calls=[ToolCall('revise', 'revise_letter_draft',
+            {'add_attachments': ['График работ на 2 л.']})]),
+        'Приложение добавлено.',
+    ])
+    set_gateway(LLMGateway(entries={'test': ProviderEntry(llm, 'confidential')}))
+    first = client.post('/api/chat', headers=auth, json={'workspace': 'executive', 'message': 'Подготовь письмо о сроках'})
+    assert first.status_code == 200, first.text
+    session = first.json()['session_id']
+    created = first.json()['documents'][0]['id']
+    second = client.post('/api/chat', headers=auth, json={
+        'workspace': 'executive', 'session_id': session, 'message': 'добавь приложения'})
+    assert second.status_code == 200, second.text
+    assert second.json()['documents'], (second.json()['text'], second.json()['trace'][-1])
+    assert second.json()['documents'][0]['id'] == created
+    third = client.post('/api/chat', headers=auth, json={
+        'workspace': 'executive', 'session_id': session, 'message': 'пришли готовое письмо'})
+    assert third.status_code == 200 and third.json()['documents'], (
+        third.json()['text'], third.json()['provider'], third.json()['trace'][-1:] )
+    assert third.json()['documents'][0]['id'] == created
+    assert len(llm.calls) == 4
+    assert client.get(f'/api/documents/{created}/file', headers=auth).status_code == 200
+
+
+def test_user_can_correct_letter_fields_in_bis_and_keep_same_file_id(client, auth, db, demo):
+    from bis.agents.builtin_tools import LetterArgs, create_letter_draft
+
+    ctx = context(db, demo)
+    result = create_letter_draft.handler(ctx, LetterArgs(subject='О сроках', body=['Первоначальный текст.']))
+    doc_id = result['id']
+    db.commit()
+    changed = client.patch(f'/api/documents/{doc_id}/letter-draft', headers=auth, json={
+        'addressee': ['ООО Заказчик'], 'signer_name': 'Иванов И.И.'})
+    assert changed.status_code == 200, changed.text
+    assert changed.json()['id'] == doc_id
+    doc = db.get(Document, uuid.UUID(doc_id))
+    db.refresh(doc)
+    assert doc.data['addressee'] == ['ООО Заказчик']
+    assert next(item for item in doc.data['field_evidence'] if item['field'] == 'addressee')['status'] == 'user_confirmed'
+    assert client.get(f'/api/documents/{doc_id}/file', headers=auth).content.startswith(b'PK')
+
+
 def test_example_discovery_does_not_expand_project_access(db, demo):
     from bis.models import ConstructionObject
     from bis.services.library_access import bind_context
@@ -181,6 +433,41 @@ def test_new_administrative_type_needs_no_new_template_code(db, demo):
     assert ctx.draft_task['kind'] == 'Служебное заключение'
 
 
+def test_generic_draft_does_not_promote_default_signer_or_model_values(db, demo):
+    from bis.agents.tools_authoring import DraftArgs, create_document_draft
+
+    demo.settings = {**(demo.settings or {}), 'default_signer': {'name': 'Устаревший подписант',
+                                                                  'position': 'Директор'}}
+    db.flush()
+    ctx = context(db, demo)
+    result = create_document_draft.handler(ctx, DraftArgs(document_type='служебная записка',
+        subject='Проверка полномочий', paragraphs=['Проверить проектный договор.']))
+    created = db.get(Document, uuid.UUID(result['id']))
+    word = Word(io.BytesIO(ctx.storage.get(created.file_key)))
+    content = '\n'.join(paragraph.text for paragraph in word.paragraphs)
+    assert 'Устаревший подписант' not in content
+    assert '[Подписант: уточнить]' in content
+    records = {row['field']: row for row in created.data['field_evidence']}
+    assert records['sender']['status'] == 'registry'
+    assert records['subject']['status'] == 'needs_review'
+    assert records['body']['status'] == 'needs_review'
+    assert records['signer_name']['status'] == 'missing'
+    assert any('Полномочия' in issue['message'] for issue in created.issues)
+
+
+def test_proposed_administrative_signer_requires_review(db, demo):
+    from bis.agents.tools_authoring import DraftArgs, create_document_draft
+
+    ctx = context(db, demo)
+    result = create_document_draft.handler(ctx, DraftArgs(document_type='приказ',
+        subject='О работах', paragraphs=['Начать работы.'], signer_name='Иванов И.И.',
+        signer_position='Директор'))
+    created = db.get(Document, uuid.UUID(result['id']))
+    records = {row['field']: row for row in created.data['field_evidence']}
+    assert records['signer_name']['status'] == 'needs_authority_review'
+    assert records['signer_position']['status'] == 'needs_authority_review'
+
+
 def test_examples_are_discovered_in_indexed_text_even_with_arbitrary_file_names(db, demo):
     from bis.rag.ingest import ingest_text
     original = sample(db, demo)
@@ -190,6 +477,22 @@ def test_examples_are_discovered_in_indexed_text_even_with_arbitrary_file_names(
                 title=original.title, kind='org_document', text='Уважаемый коллега! Направляем исходящее письмо.')
     context(db, demo)
     assert str(original.id) in {item['id'] for item in authoring.examples(db, demo.id, 'letter')}
+
+
+def test_confirmed_non_letter_document_is_not_treated_as_letter_template(db, demo):
+    document = sample(db, demo, brand='NOT A LETTER')
+    document.data = {**document.data, 'classification': {'category': 'contract', 'status': 'confirmed'}}
+    db.flush()
+    context(db, demo)
+    assert str(document.id) not in {item['id'] for item in authoring.examples(db, demo.id, 'letter')}
+
+
+def test_unconfirmed_classification_does_not_hide_letter_example(db, demo):
+    document = sample(db, demo, brand='POSSIBLE LETTER')
+    document.data = {**document.data, 'classification': {'category': 'other', 'status': 'suggested'}}
+    db.flush()
+    context(db, demo)
+    assert str(document.id) in {item['id'] for item in authoring.examples(db, demo.id, 'letter')}
 
 
 def test_brand_logo_is_copied_but_old_signature_image_is_not(db, demo):

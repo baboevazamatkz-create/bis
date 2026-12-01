@@ -185,6 +185,12 @@ def _answer(db: Session, user: User, body: ChatIn, progress=None, on_route=None,
     from bis.agents.authoring_tasks import finalize, prepare
 
     effective_request, artifact_result = prepare(ctx, body.message, previous, rows, form_version_id=body.form_version_id)
+    if body.form_version_id and ctx.draft_task.get('kind') not in ('letter', 'aosr', 'aook'):
+        raise HTTPException(400, 'Выбранная форма не соответствует поручению')
+    if ctx.draft_task.get('kind') == 'letter':
+        if body.form_version_id:
+            ctx.draft_task['form_version_id'] = str(body.form_version_id)
+        ctx.db.info['selected_form_version_id'] = ctx.draft_task.get('form_version_id')
     from bis.services.executive_pipeline import is_work_report
 
     if artifact_result is not None:

@@ -9,7 +9,7 @@ from bis.agents.builtin_tools import _doc_ref
 from bis.agents.resolve import object_ref
 from bis.documents.aosr import REPRESENTATIVE_ROLES
 from bis.documents.templates import default_template, render_template
-from bis.models import DocumentTemplate, Organization
+from bis.models import ConstructionObject, DocumentTemplate, Organization
 from bis.services import document_authoring as authoring
 from bis.services import documents
 
@@ -75,8 +75,9 @@ def create_document_draft(ctx: AgentContext, args: DraftArgs):
         signers.extend(f"{REPRESENTATIVE_ROLES[role]['title']} — [уточнить представителя]"
                        for role in participants['ambiguous_representative_roles'])
         fields['Подписанты по назначениям'] = '\n'.join(signers) or '[Подписанты: уточнить]'
-    signer = (org.settings or {}).get('default_signer') or {}
-    position, name = args.signer_position or signer.get('position'), args.signer_name or signer.get('name')
+    # A preferred name in organization settings does not establish signing authority.
+    # The caller may propose a signer for a draft, but that proposal remains reviewable.
+    position, name = args.signer_position, args.signer_name
     fresh = authoring.render_administrative(org, args.document_type, args.subject, args.paragraphs, position, name, fields, doc_date=doc_date)
     template = default_template(ctx.db, ctx.org_id, kind) if not args.sample_id else None
     if template is not None:
@@ -88,13 +89,19 @@ def create_document_draft(ctx: AgentContext, args: DraftArgs):
                  'note': 'Использован зарегистрированный шаблон организации. Проверьте заполненные реквизиты.'}
     else:
         content, basis = authoring.adapt_layout(ctx.db, ctx.storage, ctx.org_id, kind, fresh, args.subject, args.sample_id)
+    from bis.services.source_values import administrative_evidence
+
+    project = ctx.db.get(ConstructionObject, project_id) if project_id else None
+    evidence = administrative_evidence(org, project, subject=args.subject, paragraphs=args.paragraphs,
+        fields=fields, signer_name=name, signer_position=position, basis=basis)
     doc = documents.save_document(ctx.db, ctx.storage, org_id=ctx.org_id,
         kind=kind if kind in authoring.TYPES else 'administrative', title=f'{args.document_type}: {args.subject}',
         data={'subject': args.subject, 'body': args.paragraphs, 'fields': fields,
-              'authoring': {'document_type': args.document_type, 'basis': basis}}, file_bytes=content,
+              'authoring': {'document_type': args.document_type, 'basis': basis},
+              'field_evidence': evidence}, file_bytes=content,
         file_name=f'Черновик_{kind if kind in authoring.TYPES else "документ"}.docx', created_by=f'agent:{ctx.agent_name}',
         object_id=project_id, doc_date=doc_date, issues=[{'level': 'warning', 'message': basis['note']},
-            *([{'level': 'warning', 'message': 'Подписант не подтверждён'}] if not name else [])])
+            {'level': 'warning', 'message': 'Полномочия подписанта требуют проверки'}])
     ref = _doc_ref(doc) | {'created': True, 'basis': basis}
     ctx.documents.append(ref)
     ctx.created_document_ids.append(str(doc.id))

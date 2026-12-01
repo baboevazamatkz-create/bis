@@ -262,6 +262,9 @@ export interface DocRef {
   title: string;
   status: string;
   number: string | null;
+  field_evidence?: { field: string; value: unknown; entity_type: string; source: {
+    type: string; id?: string | null; version?: string | null; page?: number | null;
+  }; status: string; current: boolean; conflicts: string[]; method: string }[];
 }
 
 export interface ChatReply {

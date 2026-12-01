@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api, download, fetchBlob, openFile, streamChat, type ChatReply, type Citation, type DocRef } from "../api";
+import { activeProject, api, download, fetchBlob, openFile, streamChat, type ChatReply, type Citation, type DocRef } from "../api";
 import Icon from "../components/Icon";
 import { PTO_SUGGESTIONS } from "../modules/executive/config";
 import { takeAssistantTask } from '../modules/executive/assistantTask';
@@ -17,6 +17,23 @@ interface Agent {
   title: string;
   description: string;
 }
+
+const evidenceField: Record<string, string> = {
+  sender: 'Отправитель', addressee: 'Адресат', contract: 'Договор', project: 'Проект',
+  sender_inn: 'ИНН отправителя', sender_kpp: 'КПП отправителя',
+  sender_ogrn: 'ОГРН отправителя', sender_address: 'Адрес отправителя',
+  form: 'Форма', signer: 'Подписант', signer_name: 'Подписант',
+  signer_position: 'Должность подписанта', subject: 'Тема', body: 'Текст',
+};
+const evidenceSource: Record<string, string> = {
+  organization_card: 'карточка организации', project_card: 'карточка проекта',
+  contract_card: 'карточка договора', project_structure: 'структура проекта',
+  appointment: 'приказ о назначении', approved_library_form: 'подтверждённая форма',
+  model_proposal: 'предложение модели', user_correction: 'исправление пользователя',
+  unresolved: 'источник не определён', draft_request: 'текущий черновик',
+  registered_template: 'шаблон организации', fresh_draft: 'новый черновик',
+  styles_only: 'оформление архивного образца', sender_brand_and_styles: 'бланк архивного образца',
+};
 
 const SUGGESTIONS = [
   "Какая допустимая толщина слоя обратной засыпки?",
@@ -77,14 +94,71 @@ function Docs({ items, onError }: { items: DocRef[]; onError: (message: string) 
   return (
     <div className="doc-cards">
       {items.map((d) => (
-        <span className="doc-chip" key={d.id}>
+        <div className="doc-chip" key={d.id}>
           <span className="doc-chip-title" title={d.title}>{d.created && <small>Черновик · </small>}{d.title}</span>
           <button className="btn small" onClick={() => void openFile(`/documents/${d.id}/file`, d.title).catch((e) => onError(e.message))}>Открыть</button>
           <button className="btn small" onClick={() => void download(`/documents/${d.id}/file`, d.title).catch((e) => onError(e.message))} title="Скачать">⬇</button>
-        </span>
+          {!!d.field_evidence?.length && <details className="small"><summary>Использованные данные</summary>
+            {d.field_evidence.map((item) => <div key={item.field}>
+              <strong>{evidenceField[item.field] ?? item.field}</strong>: {Array.isArray(item.value) ? item.value.join(', ') : String(item.value ?? 'не определено')}
+              {' · '}{evidenceSource[item.source.type] ?? item.source.type}{item.source.version ? ` · версия ${item.source.version}` : ''}
+              {' · '}{item.status === 'approved' || item.status === 'registry' || item.status === 'confirmed_authority'
+                ? 'подтверждено' : item.status === 'missing' ? 'нет данных' : item.status === 'conflict' ? 'противоречие' : 'проверьте'}
+            </div>)}
+          </details>}
+          {d.kind === 'letter' && activeProject() && <button className="btn small" onClick={() => navigate('id', 'project')}>
+            Исправить связи проекта для будущих писем
+          </button>}
+          {d.created && d.kind === 'letter' && d.status === 'draft' && <LetterDraftEditor id={d.id} onError={onError} />}
+        </div>
       ))}
     </div>
   );
+}
+
+function LetterDraftEditor({ id, onError }: { id: string; onError: (message: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [fields, setFields] = useState({ subject: '', body: '', addressee: '', signer_name: '', signer_position: '' });
+  async function begin() {
+    setBusy(true); setSaved(false);
+    try {
+      const document = await api<{ data: { subject: string; body: string[]; addressee: string[];
+        signer_name: string; signer_position: string } }>(`/documents/${id}`);
+      setFields({ subject: document.data.subject, body: document.data.body.join('\n'),
+        addressee: document.data.addressee.join('\n'), signer_name: document.data.signer_name,
+        signer_position: document.data.signer_position });
+      setOpen(true);
+    } catch (error) { onError((error as Error).message); }
+    finally { setBusy(false); }
+  }
+  async function save() {
+    setBusy(true); setSaved(false);
+    try {
+      await api(`/documents/${id}/letter-draft`, { method: 'PATCH', json: {
+        subject: fields.subject, body: fields.body.split('\n').filter(Boolean),
+        addressee: fields.addressee.split('\n').filter(Boolean),
+        signer_name: fields.signer_name, signer_position: fields.signer_position,
+      } });
+      setSaved(true); setOpen(false);
+    } catch (error) { onError((error as Error).message); }
+    finally { setBusy(false); }
+  }
+  return <div className="letter-draft-editor">
+    <button className="btn small" disabled={busy} onClick={() => open ? setOpen(false) : void begin()}>
+      {open ? 'Свернуть правку' : 'Исправить письмо'}
+    </button>
+    {saved && <span className="small">Черновик обновлён. Откройте файл.</span>}
+    {open && <div className="letter-draft-fields">
+      {(['subject', 'addressee', 'signer_name', 'signer_position', 'body'] as const).map((field) =>
+        <label key={field} className="field">{{ subject: 'Тема', addressee: 'Адресат', signer_name: 'Подписант',
+          signer_position: 'Должность', body: 'Текст письма' }[field]}
+          <textarea value={fields[field]} onChange={(event) => setFields({ ...fields, [field]: event.target.value })} />
+        </label>)}
+      <button className="btn primary small" disabled={busy} onClick={() => void save()}>Сохранить исправления</button>
+    </div>}
+  </div>;
 }
 
 const DOC_LINK = /^(?:document:|\/?(?:api\/)?documents\/)([0-9a-f-]{36})(?:\/file)?$/i;
@@ -130,6 +204,8 @@ export default function Chat({ workspace = "platform" }: { workspace?: "platform
   const [agent, setAgent] = useState(executive ? "assistant" : "");
   const [documentId, setDocumentId] = useState<string | null>(null);
   const [documentTitle, setDocumentTitle] = useState('');
+  const [letterForms, setLetterForms] = useState<{ id: string; name: string; level: string }[]>([]);
+  const [formVersionId, setFormVersionId] = useState('');
   const [sessions, setSessions] = useState<{ id: string; title: string }[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Msg[]>([]);
@@ -178,6 +254,17 @@ export default function Chat({ workspace = "platform" }: { workspace?: "platform
     void loadVoiceStatus();
     loadSessions();
   }, []);
+
+  useEffect(() => {
+    function refreshForms() {
+      setFormVersionId('');
+      void api<{ id: string; name: string; level: string }[]>(`/documents/forms?kind=letter`)
+        .then(setLetterForms).catch(() => setLetterForms([]));
+    }
+    refreshForms();
+    window.addEventListener('bis:project', refreshForms);
+    return () => window.removeEventListener('bis:project', refreshForms);
+  }, [workspace]);
 
   async function speak(textToSpeak: string) {
     try {
@@ -254,7 +341,7 @@ export default function Chat({ workspace = "platform" }: { workspace?: "platform
     pending.current = controller;
     try {
       const r = await streamChat<ChatReply>({ message, session_id: sessionId, agent: agent || null, workspace,
-        document_id: selectedDocument || documentId || null }, (e) => {
+        document_id: selectedDocument || documentId || null, form_version_id: formVersionId || null }, (e) => {
         if (e.type === "route" && e.title) setSteps((s) => [...s, `Отвечает: ${e.title}`]);
         if (e.type === "step" && e.label) setSteps((s) => [...s, e.label!]);
       }, { signal: controller.signal });
@@ -314,6 +401,16 @@ export default function Chat({ workspace = "platform" }: { workspace?: "platform
                   {a.title}
                 </option>
               ))}
+            </select>
+          </div>}
+          {!!letterForms.length && <div className="field agent-picker">
+            <label className="sr-only" htmlFor="chat-letter-form">Форма письма</label>
+            <select id="chat-letter-form" aria-label="Форма письма" value={formVersionId}
+              onChange={(e) => setFormVersionId(e.target.value)}>
+              <option value="">Форма письма: автоматически</option>
+              {letterForms.map((form) => <option key={form.id} value={form.id}>
+                {form.level === 'project' ? 'Проект' : 'Организация'} · {form.name}
+              </option>)}
             </select>
           </div>}
           {voice?.tts && (

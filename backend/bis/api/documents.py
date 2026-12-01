@@ -20,7 +20,8 @@ from bis.api.uploads import read_upload
 from bis.db import get_db
 from bis.documents import DOCUMENT_KINDS, AOSRData, validate_aosr
 from bis.documents.aosr import REPRESENTATIVE_ROLES
-from bis.models import Document, DocumentTemplate, User
+from bis.models import ConstructionObject, Document, DocumentTemplate, Organization, User
+from bis.models.libraries import LibraryConnection, LibraryFile, LibraryVersion
 from bis.rag.embeddings import get_embedder
 from bis.rag.ingest import ingest_bytes
 from bis.rag.parsers import UnsupportedFormat
@@ -67,6 +68,55 @@ def kinds():
     return DOCUMENT_KINDS
 
 
+@router.get('/forms')
+def available_forms(kind: str = 'letter', db: Session = Depends(get_db),
+                    user: User = Depends(require('documents:read'))):
+    from bis.services.library_access import active_versions, bind_context
+
+    scope = db.info.get('source_context') or bind_context(db, user.organization_id)
+    rows = db.execute(select(LibraryVersion, LibraryFile.relative_path, LibraryConnection.level)
+        .join(LibraryFile, LibraryFile.id == LibraryVersion.file_id)
+        .join(LibraryConnection, LibraryConnection.id == LibraryFile.connection_id)
+        .where(LibraryVersion.id.in_(active_versions(scope)), LibraryVersion.form_kind == kind,
+               LibraryVersion.approved_at.is_not(None))).all()
+    return [{'id': str(version.id), 'name': path, 'level': level, 'revision': version.revision}
+            for version, path, level in rows]
+
+
+class PreferredFormIn(BaseModel):
+    kind: str = 'letter'
+    version_id: uuid.UUID
+
+
+@router.post('/forms/preference')
+def prefer_form(body: PreferredFormIn, db: Session = Depends(get_db),
+                user: User = Depends(require('settings:write'))):
+    from bis.services.library_access import active_versions, bind_context
+
+    scope = db.info.get('source_context') or bind_context(db, user.organization_id)
+    row = db.execute(select(LibraryVersion, LibraryConnection.level)
+        .join(LibraryFile, LibraryFile.id == LibraryVersion.file_id)
+        .join(LibraryConnection, LibraryConnection.id == LibraryFile.connection_id)
+        .where(LibraryVersion.id == body.version_id, LibraryVersion.id.in_(active_versions(scope)),
+               LibraryVersion.form_kind == body.kind, LibraryVersion.approved_at.is_not(None))).first()
+    if row is None or row[1] not in ('organization', 'project'):
+        raise HTTPException(404, 'Подтверждённая форма недоступна в выбранной организации и проекте')
+    version, level = row
+    target = db.get(ConstructionObject, scope.object_id) if level == 'project' and scope.object_id else None
+    if level == 'project' and target is None:
+        raise HTTPException(404, 'Выберите проект этой формы')
+    target = target or db.get(Organization, user.organization_id)
+    attr = 'extra' if level == 'project' else 'settings'
+    state = dict(getattr(target, attr) or {})
+    preferences = dict(state.get('preferred_forms') or {})
+    preferences[body.kind] = {'version_id': str(version.id), 'sha256': version.sha256, 'level': level}
+    setattr(target, attr, {**state, 'preferred_forms': preferences})
+    audit(db, user.organization_id, actor_type='user', actor=str(user.id), action='document.form_preference',
+          entity_type=level, entity_id=target.id, details={'kind': body.kind, 'version_id': str(version.id)})
+    db.commit()
+    return {'kind': body.kind, 'version_id': str(version.id), 'level': level}
+
+
 @router.get("/representative-roles")
 def representative_roles():
     return {k: {"title": v["title"], "nrs": v["nrs"], "required": v["required"]} for k, v in REPRESENTATIVE_ROLES.items()}
@@ -94,6 +144,27 @@ def list_documents(kind: str | None = None, status: str | None = None, object_id
 @router.get("/{doc_id}", response_model=DocumentOut)
 def get_document(doc_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(require("documents:read"))):
     return _owned(db, user, doc_id)
+
+
+class LetterDraftPatch(BaseModel):
+    subject: str | None = None
+    body: list[str] | None = None
+    attachments: list[str] | None = None
+    addressee: list[str] | None = None
+    signer_name: str | None = None
+    signer_position: str | None = None
+
+
+@router.patch('/{doc_id}/letter-draft', response_model=DocumentOut)
+def correct_letter(doc_id: uuid.UUID, body: LetterDraftPatch, db: Session = Depends(get_db),
+                   user: User = Depends(require('documents:write'))):
+    doc = _owned(db, user, doc_id)
+    try:
+        docsvc.revise_letter(db, get_storage(), doc, body.model_dump(exclude_unset=True), actor=f'user:{user.id}')
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    db.commit()
+    return doc
 
 
 @router.get("/{doc_id}/file")

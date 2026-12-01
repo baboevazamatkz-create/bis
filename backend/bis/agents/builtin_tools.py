@@ -14,7 +14,15 @@ from bis.agents.base import AgentContext, tool
 from bis.agents.resolve import OBJ_HINT, AmbiguousReference, contract_row, object_ref
 from bis.documents import AOSRData, LetterData
 from bis.documents.aosr import REPRESENTATIVE_ROLES
-from bis.models import ConstructionObject, Contract, Counterparty, Document, KnowledgeSource, Organization
+from bis.models import (
+    Appointment,
+    ConstructionObject,
+    Contract,
+    Counterparty,
+    Document,
+    KnowledgeSource,
+    Organization,
+)
 from bis.rag.search import hybrid_search
 from bis.services import documents as docsvc
 
@@ -118,8 +126,12 @@ def find_documents(ctx: AgentContext, args: FindDocumentsArgs) -> dict:
     def allowed(stmt):
         stmt = stmt.where(Document.organization_id == ctx.org_id)
         if ctx.db.info.get('authoring_sources_only'):
+            from bis.services.library_access import bind_context, document_predicate
+
+            scope = ctx.db.info.get('source_context') or bind_context(ctx.db, ctx.org_id)
             stmt = stmt.where(Document.status.notin_(['replaced', 'cancelled', 'rejected']),
-                              or_(Document.source != 'generated', Document.status.in_(['approved', 'signed'])))
+                              or_(Document.source != 'generated', Document.status.in_(['approved', 'signed'])),
+                              document_predicate(scope))
         if ctx.workspace == "executive" or args.workspace == "executive":
             from bis.modules.executive import DOCUMENT_KINDS, SOURCE_KINDS
 
@@ -418,11 +430,13 @@ def data_coverage(ctx: AgentContext, args: EmptyArgs) -> dict:
     return coverage(ctx.db, ctx.org_id)
 
 
-@tool("get_organization_info", "Реквизиты своей организации и подписант по умолчанию.", scopes=("registry:read",))
+@tool("get_organization_info", "Реквизиты своей организации и предпочтительный подписант. "
+      "Предпочтение не подтверждает полномочия: для подписи проверяй действующее назначение.", scopes=("registry:read",))
 def get_organization_info(ctx: AgentContext, args: EmptyArgs) -> dict:
     org = ctx.db.get(Organization, ctx.org_id)
     return {"name": org.name, "inn": org.inn, "kpp": org.kpp, "ogrn": org.ogrn, "address": org.address,
-            "phone": org.phone, "email": org.email, "default_signer": (org.settings or {}).get("default_signer")}
+            "phone": org.phone, "email": org.email, "default_signer": (org.settings or {}).get("default_signer"),
+            "default_signer_authority_confirmed": False}
 
 
 # --- документы ----------------------------------------------------------------------------------
@@ -468,6 +482,10 @@ def create_aosr_draft(ctx: AgentContext, args: AOSRArgs) -> dict:
     )
     doc = docsvc.create_aosr(ctx.db, ctx.storage, org_id=ctx.org_id, data=data, created_by=f"agent:{ctx.agent_name}",
                              object_id=object_id)
+    from bis.services.source_values import aosr_evidence
+
+    doc.data = {**doc.data, 'field_evidence': aosr_evidence(p['object'], data,
+                 form=(doc.data or {}).get('library_form'))}
     ref = _doc_ref(doc)
     ctx.documents.append(ref)
     return ref | {"issues": doc.issues}
@@ -475,6 +493,7 @@ def create_aosr_draft(ctx: AgentContext, args: AOSRArgs) -> dict:
 
 class LetterArgs(BaseModel):
     sample_id: str | None = Field(None, description="Образец из find_document_examples; пусто — автоматический подбор")
+    form_version_id: str | None = Field(None, description="Явно выбранная подтверждённая версия формы из доступной библиотеки")
     addressee: list[str] = Field(default_factory=list, description="Строки адресата в дательном падеже: должность, организация, ФИО")
     subject: str = Field(description="Заголовок к тексту, начинается с «О/Об …»")
     greeting: str | None = Field(None, description="«Уважаемый Иван Иванович!»")
@@ -502,28 +521,106 @@ def create_letter_draft(ctx: AgentContext, args: LetterArgs) -> dict:
     if not project and (args.recipient_role or args.recipient_id):
         project = ctx.db.get(ConstructionObject, object_ref(ctx, None))
     addressee = args.addressee
-    if not addressee:
-        card = recipient(ctx.db, project, role=args.recipient_role, counterparty_id=args.recipient_id, contract=contract)
-        if card:
+    request = (ctx.draft_task or {}).get('request', '')
+    customer_request = bool(re.search(r'заказчик\w*', request, re.I))
+    role = args.recipient_role or ('developer' if customer_request and not args.recipient_id else None)
+    card = None
+    if role or args.recipient_id or (contract and not addressee):
+        card = recipient(ctx.db, project, role=role, counterparty_id=args.recipient_id, contract=contract)
+        if card and (not addressee or customer_request or args.recipient_id):
             addressee = [card[field] for field in ('head_position', 'name', 'head_name') if card[field]]
-    signer = (org.settings or {}).get("default_signer") or {}
+    used_card = bool(card and (not args.addressee or customer_request or args.recipient_id))
+    if project and used_card and not contract and card.get('counterparty_id'):
+        matches = ctx.db.scalars(select(Contract).where(
+            Contract.organization_id == ctx.org_id, Contract.object_id == project.id,
+            Contract.counterparty_id == uuid.UUID(card['counterparty_id']),
+            Contract.status.notin_(['cancelled', 'replaced', 'rejected', 'terminated', 'archived'])).limit(2)).all()
+        if len(matches) == 1:
+            contract = matches[0]
+    authority = None
+    authority_conflicts = []
+    if project and not (args.signer_name or args.signer_position):
+        appointments = ctx.db.scalars(select(Appointment).where(
+            Appointment.organization_id == ctx.org_id, Appointment.object_id == project.id,
+            Appointment.role.in_(['signer', 'organization_signer']))).all()
+        active = [item for item in appointments if item.person and item.person.counterparty_id is None
+                  and item.person.organization_id == ctx.org_id and item.order_number
+                  and (not item.valid_from or item.valid_from <= date.today())
+                  and (not item.valid_to or item.valid_to >= date.today())]
+        if len(active) == 1:
+            authority = active[0]
+        elif len(active) > 1:
+            authority_conflicts = [str(item.id) for item in active]
     data = LetterData(
         sender=docsvc.party_from_org(org), in_reply_to=args.in_reply_to, addressee=addressee or ['[Адресат: уточнить по договору]'],
         subject=args.subject, greeting=args.greeting, body=args.body, attachments=args.attachments,
-        signer_position=args.signer_position or signer.get("position") or "[Должность подписанта: уточнить]",
-        signer_name=args.signer_name or signer.get("name") or "[Подписант: уточнить]",
+        signer_position=args.signer_position or (authority.person.position if authority else None) or
+                        "[Должность подписанта: уточнить]",
+        signer_name=args.signer_name or (authority.person.full_name if authority else None) or
+                    "[Подписант: уточнить]",
         executor=ctx.user.full_name,
     )
+    chosen_form = ctx.db.info.get('selected_form_version_id') or args.form_version_id
     doc = docsvc.create_letter(
         ctx.db, ctx.storage, org_id=ctx.org_id, data=data, created_by=f"agent:{ctx.agent_name}",
-        object_id=project.id if project else None, contract_id=contract.id if contract else None, sample_id=args.sample_id,
+        object_id=project.id if project else None, contract_id=contract.id if contract else None,
+        sample_id=None if chosen_form else args.sample_id,
         require_organization_form=bool(ctx.db.info.get('require_organization_letter_form')),
+        form_version_id=chosen_form,
+        organization_only=bool(ctx.db.info.get('organization_letter_form_explicit')) and not chosen_form,
     )
+    from bis.services.source_values import letter_evidence
+
+    actual_data = LetterData.model_validate(doc.data)
+    doc.data = {**doc.data, 'field_evidence': letter_evidence(org, project, contract, card if used_card else None, actual_data,
+        recipient_from_model=bool(args.addressee and not used_card),
+        signer_from_model=bool(args.signer_name or args.signer_position),
+        signer_authority=authority, signer_conflicts=authority_conflicts,
+        form=(doc.data or {}).get('library_form'), basis=(doc.data or {}).get('authoring', {}).get('basis'))}
     ref = _doc_ref(doc) | {'created': True, 'basis': (doc.data or {}).get('authoring', {}).get('basis')}
     ctx.documents.append(ref)
     ctx.created_document_ids.append(str(doc.id))
     return ref
 
+
+
+class ReviseLetterArgs(BaseModel):
+    document_id: uuid.UUID | None = Field(None, description='ID текущего черновика; пусто — документ этого поручения')
+    subject: str | None = None
+    body: list[str] | None = None
+    add_body: list[str] = Field(default_factory=list)
+    attachments: list[str] | None = None
+    add_attachments: list[str] = Field(default_factory=list)
+    addressee: list[str] | None = None
+    signer_name: str | None = None
+    signer_position: str | None = None
+
+
+@tool('revise_letter_draft', 'Изменить тот же черновик письма без создания нового документа. '
+      'Сохраняет номер и исходную форму, возвращает обновлённый файл.', scopes=('documents:write',))
+def revise_letter_draft(ctx: AgentContext, args: ReviseLetterArgs) -> dict:
+    from bis.services.library_access import assert_document
+
+    saved = (ctx.draft_task or {}).get('document_ids') or []
+    identifier = args.document_id or (uuid.UUID(saved[0]) if saved else
+                                     uuid.UUID(ctx.selected_document) if ctx.selected_document else None)
+    if identifier is None:
+        raise ValueError('Нет текущего черновика письма для изменения')
+    doc = ctx.db.get(Document, identifier)
+    if doc is None or doc.organization_id != ctx.org_id:
+        raise LookupError('Черновик не найден')
+    assert_document(ctx.db, doc)
+    scope = ctx.db.info.get('source_context')
+    if scope and doc.object_id not in (None, scope.object_id):
+        raise LookupError('Черновик относится к другому проекту')
+    changes = args.model_dump(exclude={'document_id', 'add_body', 'add_attachments'}, exclude_none=True)
+    if args.add_body:
+        changes['body'] = [*(doc.data or {}).get('body', []), *args.add_body]
+    if args.add_attachments:
+        changes['attachments'] = [*(doc.data or {}).get('attachments', []), *args.add_attachments]
+    doc = docsvc.revise_letter(ctx.db, ctx.storage, doc, changes, actor=f'agent:{ctx.agent_name}')
+    ctx.db.info.setdefault('request_created_documents', []).append(str(doc.id))
+    return _doc_ref(doc) | {'updated': True}
 
 
 BUILTIN_TOOLS = [
@@ -541,4 +638,5 @@ BUILTIN_TOOLS = [
     data_coverage,
     create_aosr_draft,
     create_letter_draft,
+    revise_letter_draft,
 ]

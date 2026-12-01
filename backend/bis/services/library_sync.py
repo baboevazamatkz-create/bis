@@ -18,6 +18,7 @@ from bis.rag.ingest import ingest_pages
 from bis.rag.parsers import UnsupportedFormat
 from bis.services import archive
 from bis.services.documents import save_document
+from bis.services.source_classification import suggest as suggest_source
 
 MAX_FILE = 100 * 1024 * 1024
 SUPPORTED = {".pdf", ".doc", ".rtf", ".docx", ".xlsx", ".xlsm", ".txt", ".md", ".csv", ".png", ".jpg", ".jpeg", ".tif", ".tiff"}
@@ -110,13 +111,15 @@ def scan(db, storage, embedder, gateway, connection, *, force=False, checkpoint=
                 # Initial indexing must not wait for a cloud classifier for each file.
                 # Unknown types stay visible for review; semantic enrichment runs separately.
                 dtype, _ = archive.detect_type(None, text, path.name)
+                classification = suggest_source(text, relative, dtype, gateway)
                 kind = 'norm' if connection.level == 'knowledge' and not form else (
                     dtype if dtype in ('contract', 'project_doc') and not form else 'org_document')
                 versions = db.scalars(select(LibraryVersion).where(LibraryVersion.file_id == item.id)).all()
                 version = LibraryVersion(file_id=item.id, revision=max((v.revision for v in versions), default=0) + 1,
                     sha256=digest, file_key=storage.put(data, path.name, prefix=f'libraries/{connection.id}'),
                     mime=mimetypes.guess_type(path.name)[0], form_kind=infer_form(relative) if form else None,
-                    mapping={'format': 'unprepared'} if form else {})
+                    mapping={'format': 'unprepared', 'classification': classification} if form else
+                            {'classification': classification})
                 db.add(version)
                 db.flush()
                 src = ingest_pages(db, embedder, org_id=connection.organization_id, pages=pages, kind=kind,
@@ -132,6 +135,7 @@ def scan(db, storage, embedder, gateway, connection, *, force=False, checkpoint=
                     doc = save_document(db, storage, org_id=connection.organization_id,
                         kind=archive.KIND.get(dtype, 'other') if not form else 'other', title=path.stem,
                         data={'library_scope': connection.level, 'library_version_id': str(version.id),
+                              'classification': classification,
                               'text_from': method, 'reading': archive.reading_report(pages, method)},
                         file_bytes=data, file_name=path.name, created_by='system:library',
                         object_id=connection.object_id, doc_date=archive.doc_date(text, dtype),
@@ -184,6 +188,7 @@ def connection_lease(connection_id):
 
 def execute(connection_id, *, force=False):
     from bis.db import SessionLocal
+    from bis.llm.gateway import get_gateway
     from bis.rag.embeddings import get_query_embedder
     from bis.services.storage import get_storage
 
@@ -198,7 +203,7 @@ def execute(connection_id, *, force=False):
             connection.status, connection.error = 'reading', None
             db.commit()
             try:
-                scan(db, get_storage(), get_query_embedder(), None, connection, force=force, checkpoint=db.commit)
+                scan(db, get_storage(), get_query_embedder(), get_gateway, connection, force=force, checkpoint=db.commit)
             except Exception as exc:  # noqa: BLE001 — an unavailable mount must not delete its contents
                 db.rollback()
                 connection = db.get(LibraryConnection, connection_id)

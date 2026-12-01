@@ -156,6 +156,10 @@ tr:last-child td { border-bottom: 0; }
 .citations details { background: var(--soft); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; margin-top: 4px; }
 .citations summary { cursor: pointer; }
 .doc-chip { display: inline-flex; gap: 8px; align-items: center; background: var(--accent-soft); border-radius: 6px; padding: 6px 10px; margin: 6px 6px 0 0; font-size: 13px; }
+.doc-chip { flex-wrap: wrap; }
+.doc-chip details, .letter-draft-editor { flex-basis: 100%; }
+.letter-draft-fields { display: grid; gap: 8px; width: min(480px, 100%); margin-top: 8px; }
+.letter-draft-fields textarea { min-height: 52px; width: 100%; }
 .composer { display: flex; gap: 8px; padding-top: 8px; }
 .composer textarea { min-height: 48px; }
 .suggestions { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }

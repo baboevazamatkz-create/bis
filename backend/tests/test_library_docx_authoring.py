@@ -24,6 +24,192 @@ def _upload(client, auth, name, raw):
     return client.get(f'/api/libraries/{connection}/files', headers=auth).json()[0]['active_version_id']
 
 
+def _approve_letter(client, auth, version):
+    path = f'/api/libraries/versions/{version}'
+    prepared = client.post(path + '/prepare?kind=letter', headers=auth)
+    assert prepared.status_code == 200, prepared.text
+    proposal = prepared.json()
+    body = {'kind': 'letter', 'mapping': {key: proposal[key] for key in ('format', 'entries', 'profile')}}
+    preview = client.post(path + '/preview', headers=auth, json=body)
+    assert preview.status_code == 200, preview.text[:300]
+    body['preview_token'] = preview.headers['X-BIS-Form-Preview']
+    approved = client.post(path + '/approve', headers=auth, json=body)
+    assert approved.status_code == 200, approved.text
+
+
+def test_approved_organization_letter_is_used_without_form_words(client, auth, db, demo, tmp_path, monkeypatch):
+    from test_adaptive_authoring import context
+
+    from bis.agents.builtin_tools import LetterArgs, create_letter_draft
+
+    monkeypatch.setattr(get_settings(), 'library_roots', [tmp_path])
+    version = _upload(client, auth, 'Фирменный бланк.docx',
+                      _word_form('ФИРМЕННЫЙ БЛАНК', 'Тема письма: ______', 'Текст письма: ______'))
+    _approve_letter(client, auth, version)
+    ctx = context(db, demo)
+    result = create_letter_draft.handler(ctx, LetterArgs(subject='О переносе сроков', body=['Просим продлить сроки.']))
+    assert result['basis']['mode'] == 'approved_library_form'
+    import uuid
+
+    from bis.models import Document
+
+    created = db.get(Document, uuid.UUID(result['id']))
+    assert created.data['library_form']['version_id'] == version
+    output = Word(io.BytesIO(ctx.storage.get(created.file_key)))
+    lines = [p.text for p in output.paragraphs]
+    assert 'ФИРМЕННЫЙ БЛАНК' in lines
+    assert 'Тема письма: О переносе сроков' in lines
+    assert 'Текст письма: Просим продлить сроки.' in lines
+
+
+def test_selected_form_is_not_replaced_and_ambiguous_forms_are_reported(client, auth, db, demo, tmp_path, monkeypatch):
+    from test_adaptive_authoring import context
+
+    from bis.agents.builtin_tools import LetterArgs, create_letter_draft
+
+    monkeypatch.setattr(get_settings(), 'library_roots', [tmp_path])
+    first = _upload(client, auth, 'Обычный бланк.docx', _word_form('ОБЫЧНЫЙ', 'Тема письма: _____', 'Текст письма: _____'))
+    second = _upload(client, auth, 'Специальный бланк.docx', _word_form('СПЕЦИАЛЬНЫЙ', 'Тема письма: _____', 'Текст письма: _____'))
+    _approve_letter(client, auth, first)
+    _approve_letter(client, auth, second)
+    ctx = context(db, demo)
+    args = {'subject': 'О сроках', 'body': ['Просим продлить срок.']}
+    message, error = create_letter_draft.run(ctx, args)
+    assert error and 'несколько подтверждённых форм' in message
+    result = create_letter_draft.handler(ctx, LetterArgs(**args, form_version_id=second))
+    assert result['basis']['library_form']['version_id'] == second
+    import uuid
+
+    from bis.models import Document
+
+    created = db.get(Document, uuid.UUID(result['id']))
+    text = '\n'.join(p.text for p in Word(io.BytesIO(ctx.storage.get(created.file_key))).paragraphs)
+    assert 'СПЕЦИАЛЬНЫЙ' in text and 'ОБЫЧНЫЙ' not in text
+
+
+def test_confirmed_preferred_letter_form_is_reused_and_rechecked(client, auth, db, demo, tmp_path, monkeypatch):
+    from test_adaptive_authoring import context
+
+    from bis.agents.builtin_tools import create_letter_draft
+
+    monkeypatch.setattr(get_settings(), 'library_roots', [tmp_path])
+    first = _upload(client, auth, 'Первый бланк.docx', _word_form('Тема письма: _____', 'Текст письма: _____'))
+    second = _upload(client, auth, 'Второй бланк.docx', _word_form('Тема письма: _____', 'Текст письма: _____'))
+    _approve_letter(client, auth, first)
+    _approve_letter(client, auth, second)
+    selected = client.post('/api/documents/forms/preference', headers=auth,
+                           json={'kind': 'letter', 'version_id': second})
+    assert selected.status_code == 200, selected.text
+    db.expire(demo)
+    ctx = context(db, demo)
+    for _ in range(2):
+        result, error = create_letter_draft.run(ctx, {'subject': 'О сроках', 'body': ['Текст.']})
+        assert not error and second in result, result
+    assert client.post(f'/api/libraries/versions/{second}/revoke', headers=auth).status_code == 200
+    result, error = create_letter_draft.run(ctx, {'subject': 'О сроках', 'body': ['Текст.']})
+    assert error and 'предпочтительная форма' in result
+
+
+def test_explicit_chat_form_overrides_model_choice(client, auth, db, demo, tmp_path, monkeypatch):
+    from bis.llm.gateway import LLMGateway, ProviderEntry, set_gateway
+    from bis.llm.providers.offline import ScriptedProvider
+    from bis.llm.types import Message, ToolCall
+
+    monkeypatch.setattr(get_settings(), 'library_roots', [tmp_path])
+    first = _upload(client, auth, 'Первый бланк.docx', _word_form('Тема письма: _____', 'Текст письма: _____'))
+    second = _upload(client, auth, 'Второй бланк.docx', _word_form('Тема письма: _____', 'Текст письма: _____'))
+    _approve_letter(client, auth, first)
+    _approve_letter(client, auth, second)
+    provider = ScriptedProvider([Message(role='assistant', tool_calls=[ToolCall('letter', 'create_letter_draft',
+        {'subject': 'О сроках', 'body': ['Текст письма.'], 'form_version_id': first,
+         'sample_id': 'несовместимый выбор модели'})]), 'Письмо создано.'])
+    set_gateway(LLMGateway(entries={'test': ProviderEntry(provider, 'confidential')}))
+    response = client.post('/api/chat', headers=auth, json={'workspace': 'executive',
+        'message': 'Подготовь письмо о сроках', 'form_version_id': second})
+    assert response.status_code == 200, response.text
+    assert response.json()['documents'][0]['basis']['library_form']['version_id'] == second
+
+
+def test_other_organization_cannot_use_approved_letter_form(client, auth, db, demo, tmp_path, monkeypatch):
+    from test_adaptive_authoring import context
+
+    from bis.agents.builtin_tools import create_letter_draft
+    from bis.models import Organization
+
+    monkeypatch.setattr(get_settings(), 'library_roots', [tmp_path])
+    version = _upload(client, auth, 'Наш бланк.docx', _word_form('Тема письма: _____', 'Текст письма: _____'))
+    _approve_letter(client, auth, version)
+    other = Organization(name='Другая организация')
+    db.add(other)
+    db.flush()
+    result, error = create_letter_draft.run(context(db, other), {
+        'subject': 'О сроках', 'body': ['Текст.'], 'form_version_id': version})
+    assert error and 'недоступна' in result
+
+
+def test_broken_approved_form_does_not_silently_fall_back(client, auth, db, demo, tmp_path, monkeypatch):
+    from test_adaptive_authoring import context
+
+    from bis.agents.builtin_tools import create_letter_draft
+    from bis.models.libraries import LibraryVersion
+
+    monkeypatch.setattr(get_settings(), 'library_roots', [tmp_path])
+    version = _upload(client, auth, 'Бланк.docx', _word_form('Тема письма: _____', 'Текст письма: _____'))
+    _approve_letter(client, auth, version)
+    db.get(LibraryVersion, __import__('uuid').UUID(version)).sha256 = '0' * 64
+    db.flush()
+    result, error = create_letter_draft.run(context(db, demo), {'subject': 'О сроках', 'body': ['Текст.']})
+    assert error and 'оригинал формы изменился' in result
+
+
+def test_library_classification_is_reviewable_without_approving_a_form(client, auth, db, demo, tmp_path, monkeypatch):
+    import uuid
+
+    from bis.models.libraries import LibraryVersion
+
+    monkeypatch.setattr(get_settings(), 'library_roots', [tmp_path])
+    version = _upload(client, auth, 'Фирменный бланк письма.docx',
+                      _word_form('ООО Учебная организация', 'Тема письма: ____', 'Текст письма: ____'))
+    item = db.get(LibraryVersion, uuid.UUID(version))
+    assert item.mapping['classification']['category'] == 'blank_form'
+    assert item.mapping['classification']['status'] == 'suggested'
+    result = client.patch(f'/api/libraries/versions/{version}/classification', headers=auth,
+                          json={'category': 'filled_template'})
+    assert result.status_code == 200, result.text
+    assert result.json()['status'] == 'confirmed'
+    db.refresh(item)
+    assert item.mapping['classification']['category'] == 'filled_template'
+    assert item.approved_at is None
+
+
+def test_ambiguous_document_classification_uses_only_confidential_capable_model():
+    from types import SimpleNamespace
+
+    from bis.services.source_classification import suggest
+
+    class NoConfidentialModel:
+        def has_capability(self, capability, task, sensitivity):
+            assert (capability, task, sensitivity) == ('text', 'route', 'confidential')
+            return []
+
+        def complete(self, *args, **kwargs):
+            raise AssertionError('Нельзя отправлять документ неподходящей модели')
+
+    assert suggest('Неоднозначный текст', 'scan-01.docx', 'unknown', NoConfidentialModel())['category'] == 'other'
+
+    class CapableModel(NoConfidentialModel):
+        def has_capability(self, capability, task, sensitivity):
+            return ['test']
+
+        def complete(self, messages, **kwargs):
+            assert kwargs['sensitivity'] == 'confidential'
+            assert len(messages[1].content) < 3000
+            return SimpleNamespace(message=SimpleNamespace(content='{"category":"workflow_rule","confidence":0.6}'))
+
+    proposed = suggest('Неоднозначный текст', 'scan-01.docx', 'unknown', CapableModel())
+    assert proposed == {'category': 'workflow_rule', 'method': 'model', 'status': 'suggested', 'confidence': 0.6}
+
+
 def test_unfamiliar_letter_is_reviewed_saved_generated_and_learned(client, auth, db, demo, tmp_path, monkeypatch):
     monkeypatch.setattr(get_settings(), 'library_roots', [tmp_path])
     db.get(Organization, demo.id).inn = '7701234567'

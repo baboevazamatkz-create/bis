@@ -36,6 +36,7 @@ class CorePlugin(Plugin):
 
         # Every specialist can inspect related records and sources; write tools stay specialized.
         return [replace(a, tools=list(dict.fromkeys([*a.tools, "*read", "delegate_to_agent",
-                *(["create_document_draft", "create_letter_draft"] if a.name in ("assistant", "secretary", "pto") else []),
+                *(["create_document_draft", "create_letter_draft", "revise_letter_draft"]
+                  if a.name in ("assistant", "secretary", "pto") else []),
                 *(["prepare_executive_package"] if a.name == "pto" else [])])))
                 for a in BUILTIN_AGENTS]
