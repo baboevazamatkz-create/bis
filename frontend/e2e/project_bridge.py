@@ -12,7 +12,7 @@ MODULES = Path(__file__).resolve().parents[1] / 'src/modules/new-block'
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path.split('?')[0] in ('/project-data.js', '/project-transfer.js'):
+        if self.path.split('?')[0] in ('/project-data.js', '/project-transfer.js', '/project-rules.js'):
             data = (MODULES / self.path.lstrip('/')).read_bytes()
             mime = 'text/javascript'
         else:
