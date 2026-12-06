@@ -38,3 +38,5 @@ dialog::backdrop{background:#172b465c}
 .dialog-spacer{flex:1}
 .field[hidden]{display:none}
 @media(max-width:560px){.form-row{grid-template-columns:minmax(0,1fr);gap:0}.scheme-board{padding:20px 10px 28px}.scheme-tree li{padding:0 12px}.node-wrap{width:200px}#block-form{padding:16px}.dialog-actions .danger{width:100%;text-align:left}.scheme-heading{gap:5px}.upload-actions{justify-content:space-between}}
+
+#acts-status:empty{display:none}.scheme-transfer{display:flex;justify-content:flex-end;margin:0 0 10px}.scheme-transfer button{font-size:13px}

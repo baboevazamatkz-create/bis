@@ -11,10 +11,12 @@
   <header>
     <a class="brand" href="/" aria-label="BIS">bis</a>
     <h1>Структура объекта</h1>
-    <div class="upload-actions"><button id="add-block" class="primary">Добавить блок</button><span class="meta">Сборка <span id="build">…</span></span></div>
+    <div class="upload-actions"><button id="open-acts">Заполнить акты</button><button id="add-block" class="primary">Добавить блок</button><span class="meta">Сборка <span id="build">…</span></span></div>
   </header>
   <main>
     <div class="scheme-heading"><h2>Участники объекта</h2><span id="save-status" class="meta" role="status" aria-live="polite"></span></div>
+    <p id="acts-status" class="meta" role="status" aria-live="polite"></p>
+    <div class="scheme-transfer"><button id="export-project" class="small-button">Скачать данные объекта</button></div>
     <div id="storage-error" role="alert" hidden></div>
     <div id="scheme" class="scheme-board" role="region" aria-label="Схема участников объекта" tabindex="0"></div>
   </main>

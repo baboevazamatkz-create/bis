@@ -1,5 +1,6 @@
 import './workspace.css';
 import './scheme.css';
+import { createActsLink } from './project-transfer.js';
 import { type Block, roles, initialBlocks, readBlocks, emptyBlock, descendants, storageKey } from './model';
 
 declare const __BIS_BUILD__: { sha: string | null; dirty: boolean | null };
@@ -19,6 +20,7 @@ function save() {
   if (!storageFailed) try { localStorage.setItem(storageKey, JSON.stringify(blocks)); }
   catch { storageFailed = true; showStorageError('Хранилище браузера недоступно. Изменения сохранятся только до закрытия страницы.'); }
   render();
+  actsLink.update();
 }
 function render() {
   const tree = (parent: string | null): string => '<ul>' + blocks.filter(block => block.parent === parent).map(block => {
@@ -92,3 +94,12 @@ $('#delete-block').onclick = () => {
   save(); dialog.close();
 };
 render();
+
+const actsLink = createActsLink({ getBlocks: () => blocks, onStatus: message => { $('#acts-status').textContent = message; } });
+$('#open-acts').onclick = () => actsLink.open();
+$('#export-project').onclick = () => {
+  const blob = new Blob([JSON.stringify({ format: 'bis-project-v1', blocks }, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob), link = document.createElement('a');
+  link.href = url; link.download = 'BIS-object.json'; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+window.addEventListener('pagehide', () => actsLink.dispose());
