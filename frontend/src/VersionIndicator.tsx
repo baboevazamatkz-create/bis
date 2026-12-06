@@ -22,7 +22,7 @@ const frontend = validBuild(__BIS_BUILD__);
 const display = (value: string | null) => value || 'неизвестно';
 const changes = (value: boolean | null) => value === null ? 'неизвестно' : value ? 'есть' : 'нет';
 
-export default function VersionIndicator() {
+export default function VersionIndicator({ standalone = false }: { standalone?: boolean }) {
   const footer = useRef<HTMLElement>(null);
   useEffect(() => {
     const element = footer.current;
@@ -37,6 +37,7 @@ export default function VersionIndicator() {
   const [fetchError, setFetchError] = useState(false);
   const mismatch = !!frontend.sha && !!backend.sha && frontend.sha !== backend.sha;
   useEffect(() => {
+    if (standalone) return;
     let active = true;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 10000);
@@ -47,16 +48,20 @@ export default function VersionIndicator() {
         if (active) { setBackend(build); setFetchError(false); }
       }).catch(() => { if (active) setFetchError(true); }).finally(() => clearTimeout(timeout));
     return () => { active = false; controller.abort(); clearTimeout(timeout); };
-  }, []);
+  }, [standalone]);
+  const displayedSha = standalone ? frontend.sha : backend.sha;
   const diagnostics = [
     'BIS',
     'Frontend SHA: ' + display(frontend.sha),
-    'Backend SHA: ' + display(backend.sha),
     'Сборка интерфейса: ' + display(frontend.built_at),
-    'Сборка сервера: ' + display(backend.built_at),
-    'Релиз: интерфейс ' + display(frontend.release) + ', сервер ' + display(backend.release),
+    'Релиз интерфейса: ' + display(frontend.release),
     'Незакоммиченные изменения интерфейса: ' + changes(frontend.dirty),
-    'Незакоммиченные изменения сервера: ' + changes(backend.dirty),
+    ...(!standalone ? [
+      'Backend SHA: ' + display(backend.sha),
+      'Сборка сервера: ' + display(backend.built_at),
+      'Релиз сервера: ' + display(backend.release),
+      'Незакоммиченные изменения сервера: ' + changes(backend.dirty),
+    ] : []),
   ].join('\n');
   async function copy() {
     try {
@@ -79,8 +84,8 @@ export default function VersionIndicator() {
   return <footer ref={footer} className="version-footer">
     {mismatch && <span className="version-warning" role="status">Версии интерфейса и сервера различаются. Обновите страницу</span>}
     <details className="version-details">
-      <summary title="Версии запущенного интерфейса и сервера">
-        {backend.sha ? 'Версия: ' + backend.sha.slice(0, 8) : 'Версия неизвестна'}
+      <summary title={standalone ? 'Версия интерфейса' : 'Версии запущенного интерфейса и сервера'}>
+        {displayedSha ? 'Версия: ' + displayedSha.slice(0, 8) : 'Версия неизвестна'}
         {(backend.dirty || frontend.dirty) && ' · с изменениями'}
       </summary>
       <div className="version-panel">

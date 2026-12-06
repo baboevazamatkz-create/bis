@@ -37,13 +37,23 @@ def main():
         for line in (source / "SHA256SUMS.txt").read_text().splitlines():
             digest, name = line.split("  ", 1)
             assert hashlib.sha256((source / name).read_bytes()).hexdigest() == digest, name
-        html = (source / "deploy/web/index.html").read_text()
         import re
 
-        scripts = re.findall(r'src="(/assets/[^"]+\.js)"', html)
-        assert scripts, "Missing frontend entrypoint"
-        for script in scripts:
-            assert identity["sha"] in (source / "deploy/web" / script.lstrip("/")).read_text()
+        # A multi-entry Vite build may move provenance into a shared preloaded
+        # chunk. Verify the actual linked files for each entry, not an arbitrary
+        # file in the assets directory that might belong to an older build.
+        web = source / "deploy/web"
+        for entry in ("index.html", "new-block.html"):
+            html = (web / entry).read_text()
+            scripts = re.findall(r'src="(/assets/[^"\s]+\.js)"', html)
+            preloads = re.findall(r'<link\s+rel="modulepreload"[^>]*href="(/assets/[^"\s]+\.js)"', html)
+            assert scripts, f"Missing frontend entrypoint: {entry}"
+            linked = []
+            for script in scripts + preloads:
+                path = web / script.lstrip("/")
+                assert path.is_file() and path.resolve().is_relative_to(web.resolve()), script
+                linked.append(path.read_text())
+            assert any(identity["sha"] in script for script in linked), f"Missing build identity: {entry}"
         wheels = root / "wheel"
         subprocess.run([sys.executable, "-m", "pip", "wheel", "--no-deps", "--wheel-dir", str(wheels),
                         str(source / "backend")], check=True)

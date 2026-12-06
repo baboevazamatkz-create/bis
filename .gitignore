@@ -116,3 +116,6 @@ __[pP][yY][cC][aA][cC][hH][eE]__/
 
 # Generated immutable build identity
 backend/bis/_build.json
+
+# Vite 5 temporarily bundles its config before reading Git build identity.
+/frontend/vite.config.ts.timestamp-*.mjs
