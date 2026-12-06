@@ -1,4 +1,4 @@
-import { canonicalRole, representativeText } from './project-rules.js';
+import { CLIENT_ROLE, canonicalRole, representativeText } from './project-rules.js';
 import './workspace.css';
 import './scheme.css';
 import { createActsLink } from './project-transfer.js';
@@ -24,10 +24,43 @@ function save() {
   actsLink.update();
 }
 function render() {
-  const tree = (parent: string | null): string => '<ul>' + blocks.filter(block => block.parent === parent).map(block => {
-    const hasChildren = blocks.some(item => item.parent === block.id);
-    return `<li><div class="node-wrap"><button class="scheme-node ${block.id === 'object' ? 'object-node' : ''} ${block.name ? 'is-filled' : ''}" data-edit="${esc(block.id)}" aria-label="${esc(block.role + (block.name ? ': ' + block.name : ': заполнить'))}"><span class="node-role">${esc(block.role)}</span><strong>${esc(block.name || 'Не заполнено')}</strong>${representativeText(block) ? `<span class="node-detail">${esc(representativeText(block))}</span>` : ''}${block.id === 'object' && block.address ? `<span class="node-detail">${esc(block.address)}</span>` : ''}</button><button class="node-add" data-add="${esc(block.id)}" aria-label="Добавить участника под блоком ${esc(block.role)}" title="Добавить участника">+</button></div>${hasChildren ? tree(block.id) : ''}</li>`;
-  }).join('') + '</ul>';
+  const byParent = new Map<string | null, Block[]>();
+  for (const block of blocks) {
+    const siblings = byParent.get(block.parent) ?? [];
+    siblings.push(block);
+    byParent.set(block.parent, siblings);
+  }
+
+  const tones: Record<string, string> = {
+    [CLIENT_ROLE]: 'client',
+    'Технический заказчик': 'client',
+    'Генподрядчик': 'general',
+    'Подрядчик': 'contractor',
+    'Субподрядчик': 'subcontractor',
+  };
+
+  function tree(parent: string | null): string {
+    const children = byParent.get(parent);
+    if (!children?.length) return '';
+    const items = children.map(block => {
+      const object = block.id === 'object';
+      const tone = object ? 'object' : Object.prototype.hasOwnProperty.call(tones, block.role) ? tones[block.role] : 'neutral';
+      const id = esc(block.id);
+      const role = esc(block.role);
+      const cardLabel = esc(block.role + ': ' + (block.name || 'заполнить'));
+      const representative = representativeText(block);
+      return `<li><div class="node-wrap" data-tone="${esc(tone)}">
+        <button class="scheme-node ${block.name ? 'is-filled' : ''}" data-edit="${id}" aria-label="${cardLabel}">
+          <span class="node-role">${role}</span>
+          <strong>${esc(block.name || 'Не заполнено')}</strong>
+          ${representative ? `<span class="node-detail">${esc(representative)}</span>` : ''}
+          ${object && block.address ? `<span class="node-detail">${esc(block.address)}</span>` : ''}
+        </button>
+        <button class="node-add" data-add="${id}" aria-label="Добавить участника под блоком ${role}" title="Добавить участника">+</button>
+      </div>${tree(block.id)}</li>`;
+    });
+    return '<ul>' + items.join('') + '</ul>';
+  }
   $('#scheme').innerHTML = '<div class="scheme-tree">' + tree(null) + '</div>';
   const filled = blocks.filter(block => block.name).length;
   $('#save-status').textContent = `${filled} из ${blocks.length} заполнено · ${storageFailed ? 'В памяти страницы' : 'На этом устройстве'}`;
