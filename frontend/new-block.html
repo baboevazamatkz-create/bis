@@ -1,13 +1,25 @@
 <!doctype html>
 <html lang="ru">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="icon" href="data:," />
-    <title>BIS · Новый блок</title>
-  </head>
-  <body>
-    <div id="root"></div>
-    <script type="module" src="/src/modules/new-block/main.tsx"></script>
-  </body>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="Новый самостоятельный блок BIS.">
+  <title>BIS · Новый блок</title>
+  <link rel="icon" href="data:,">
+
+</head>
+<body>
+  <header>
+    <a class="brand" href="/" aria-label="BIS">bis</a>
+    <h1>Новый блок</h1>
+    <div class="upload-actions"><span class="meta">Сборка <span id="build">…</span></span></div>
+  </header>
+  <main>
+    <section class="card empty" aria-label="Новый блок">
+      <h2>Основа подготовлена</h2>
+      <p class="meta">Рабочие инструменты появятся после описания назначения блока.</p>
+    </section>
+  </main>
+  <script type="module" src="/src/modules/new-block/main.ts"></script>
+</body>
 </html>

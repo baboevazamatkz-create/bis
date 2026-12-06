@@ -24,16 +24,11 @@ def main():
                 page.on('request', lambda request, api_requests=api_requests: api_requests.append(request.url) if '/api/' in request.url else None)
                 page.goto(f'http://127.0.0.1:{server.server_port}/new-block.html')
                 page.get_by_role('heading', name='Основа подготовлена').wait_for()
-                page.get_by_role('button', name='Тёмная тема').click()
-                assert page.locator('html').get_attribute('data-theme') == 'dark'
-                page.reload()
-                page.get_by_role('button', name='Светлая тема').click()
-                assert page.locator('html').get_attribute('data-theme') == 'light'
-                page.locator('.version-details summary').click()
-                assert 'Frontend SHA:' in page.locator('.version-panel').inner_text()
-                assert 'Версия неизвестна' not in page.locator('.version-details summary').inner_text()
+                assert page.locator('.brand').evaluate("el => getComputedStyle(el).color") == 'rgb(33, 91, 214)'
+                assert page.locator('body').evaluate("el => getComputedStyle(el).backgroundColor") == 'rgb(243, 245, 248)'
+                assert page.locator('header').evaluate("el => getComputedStyle(el).minHeight") == '64px'
+                assert page.locator('#build').inner_text() not in ('…', 'неизвестна')
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-                assert page.locator('.version-panel').bounding_box()['x'] >= 0
                 assert not api_requests, api_requests
                 assert not errors, errors
                 page.close()
