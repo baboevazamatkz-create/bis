@@ -15,7 +15,7 @@ concurrency:
 jobs:
   preview:
     if: github.ref == 'refs/heads/codex/new-block-foundation'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -46,7 +46,7 @@ jobs:
 
   publish:
     needs: preview
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       pages: write
       id-token: write

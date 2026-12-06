@@ -7,7 +7,7 @@ import { buildInfo } from "./build-info.mjs";
 const identity = buildInfo(fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, ""));
 
 export default defineConfig(({ mode }) => ({
-  base: "./",
+  base: mode === "block-preview" ? "./" : "/",
   ...(mode === "block-preview" ? { envDir: false, publicDir: false } : {}),
   build: { rollupOptions: { input: mode === "block-preview"
     ? { block: fileURLToPath(new URL("./new-block.html", import.meta.url)) }
