@@ -27,6 +27,8 @@ jobs:
         working-directory: frontend
       - run: node --test build-info.test.mjs
         working-directory: frontend
+      - run: node --test src/modules/new-block/model.test.mjs
+        working-directory: frontend
       - name: Build isolated browser entry
         run: npm run build -- --mode block-preview
         working-directory: frontend

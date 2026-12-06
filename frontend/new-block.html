@@ -3,23 +3,28 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="description" content="Новый самостоятельный блок BIS.">
-  <title>BIS · Новый блок</title>
+  <meta name="description" content="Интерактивная схема участников строительного объекта.">
+  <title>BIS · Структура объекта</title>
   <link rel="icon" href="data:,">
-
 </head>
 <body>
   <header>
     <a class="brand" href="/" aria-label="BIS">bis</a>
-    <h1>Новый блок</h1>
-    <div class="upload-actions"><span class="meta">Сборка <span id="build">…</span></span></div>
+    <h1>Структура объекта</h1>
+    <div class="upload-actions"><button id="add-block" class="primary">Добавить блок</button><span class="meta">Сборка <span id="build">…</span></span></div>
   </header>
   <main>
-    <section class="card empty" aria-label="Новый блок">
-      <h2>Основа подготовлена</h2>
-      <p class="meta">Рабочие инструменты появятся после описания назначения блока.</p>
-    </section>
+    <div class="scheme-heading"><h2>Участники объекта</h2><span id="save-status" class="meta" role="status" aria-live="polite"></span></div>
+    <div id="storage-error" role="alert" hidden></div>
+    <div id="scheme" class="scheme-board" role="region" aria-label="Схема участников объекта" tabindex="0"></div>
   </main>
+  <dialog id="block-dialog" aria-labelledby="dialog-title">
+    <form id="block-form">
+      <div class="dialog-heading"><h2 id="dialog-title"></h2><button type="button" id="close-dialog" class="dialog-close" aria-label="Закрыть">×</button></div>
+      <div id="form-fields"></div>
+      <div class="dialog-actions"><button type="button" id="delete-block" class="danger">Удалить блок</button><span class="dialog-spacer"></span><button type="button" id="cancel-dialog">Отмена</button><button type="submit" class="primary">Сохранить</button></div>
+    </form>
+  </dialog>
   <script type="module" src="/src/modules/new-block/main.ts"></script>
 </body>
 </html>
