@@ -27,6 +27,8 @@ jobs:
         working-directory: frontend
       - run: node --test build-info.test.mjs
         working-directory: frontend
+      - run: node --test src/modules/new-block/model.test.mjs src/modules/new-block/project-link.test.mjs
+        working-directory: frontend
       - name: Build isolated browser entry
         run: npm run build -- --mode block-preview
         working-directory: frontend
@@ -36,6 +38,7 @@ jobs:
       - run: pip install playwright==1.56.0
       - run: python -m playwright install --with-deps chromium
       - run: python frontend/e2e/new_block.py
+      - run: python frontend/e2e/project_bridge.py
       - name: Prepare static files only
         run: |
           mv frontend/dist/new-block.html frontend/dist/index.html
