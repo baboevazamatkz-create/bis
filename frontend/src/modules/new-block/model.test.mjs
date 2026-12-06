@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import ts from 'typescript';
-const source = readFileSync(new URL('./model.ts', import.meta.url), 'utf8');
+const source = readFileSync(new URL('./model.ts', import.meta.url), 'utf8').replace("'./project-rules.js'", JSON.stringify(new URL('./project-rules.js', import.meta.url).href));
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText;
 const { initialBlocks, readBlocks, descendants } = await import('data:text/javascript;base64,' + Buffer.from(compiled).toString('base64'));
 
@@ -29,4 +29,13 @@ test('Multiple roots and invalid persisted data cannot silently replace the sche
   assert.throws(() => readBlocks(JSON.stringify(rows)));
   assert.throws(() => readBlocks('{broken'));
   assert.throws(() => readBlocks('[]'));
+});
+
+
+test('Legacy roles and contacts migrate while separate FIO and job title survive reload', () => {
+  const rows = [{id:'object',parent:null,role:'Объект'}, {id:'client',parent:'object',role:'Заказчик',contact:'Прежний текст представителя'}];
+  const migrated = readBlocks(JSON.stringify(rows));
+  assert.equal(migrated[1].role, 'Застройщик (Заказчик)'); assert.equal(migrated[1].representativeName, 'Прежний текст представителя');
+  migrated[1].representativeName = 'Иванов И.И.'; migrated[1].contact = 'Иванов И.И.'; migrated[1].representativePosition = 'Директор';
+  const restored = readBlocks(JSON.stringify(migrated)); assert.equal(restored[1].representativeName, 'Иванов И.И.'); assert.equal(restored[1].representativePosition, 'Директор');
 });

@@ -37,6 +37,9 @@ def main():
                 page.reload()
                 assert 'Учебный объект <тест>' in page.locator('[data-edit="object"]').inner_text()
                 page.locator('[data-edit="customer"]').click()
+                role_choices = page.locator('[name="role"] option').all_text_contents()
+                assert 'Застройщик (Заказчик)' in role_choices
+                assert 'Заказчик' not in role_choices and 'Застройщик' not in role_choices
                 page.get_by_label('Название организации', exact=True).fill('Не сохранять')
                 page.keyboard.press('Escape')
                 assert 'Не заполнено' in page.locator('[data-edit="customer"]').inner_text()
@@ -46,12 +49,15 @@ def main():
                 page.get_by_role('button', name='Сохранить', exact=True).click()
                 assert page.locator('#block-dialog').evaluate('el => el.open')
                 page.get_by_label('ИНН', exact=True).fill('7701234567')
-                page.get_by_label('Ответственный / представитель', exact=True).fill('Учебный представитель')
+                page.get_by_label('ФИО представителя', exact=True).fill('Учебный представитель')
+                page.get_by_label('Должность представителя', exact=True).fill('Начальник участка')
                 page.get_by_role('button', name='Сохранить', exact=True).click()
                 assert page.locator('.scheme-node').count() == 7
                 page.reload()
                 page.get_by_role('button', name='Субподрядчик: Учебный субподрядчик', exact=True).click()
                 assert page.get_by_label('ИНН', exact=True).input_value() == '7701234567'
+                assert page.get_by_label('ФИО представителя', exact=True).input_value() == 'Учебный представитель'
+                assert page.get_by_label('Должность представителя', exact=True).input_value() == 'Начальник участка'
                 page.get_by_role('button', name='Отмена', exact=True).click()
                 page.locator('[data-edit="contractor"]').click()
                 page.get_by_role('button', name='Удалить блок', exact=True).click()

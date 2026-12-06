@@ -1,3 +1,4 @@
+import { canonicalRole, representativeText } from './project-rules.js';
 import './workspace.css';
 import './scheme.css';
 import { createActsLink } from './project-transfer.js';
@@ -25,7 +26,7 @@ function save() {
 function render() {
   const tree = (parent: string | null): string => '<ul>' + blocks.filter(block => block.parent === parent).map(block => {
     const hasChildren = blocks.some(item => item.parent === block.id);
-    return `<li><div class="node-wrap"><button class="scheme-node ${block.id === 'object' ? 'object-node' : ''} ${block.name ? 'is-filled' : ''}" data-edit="${esc(block.id)}" aria-label="${esc(block.role + (block.name ? ': ' + block.name : ': заполнить'))}"><span class="node-role">${esc(block.role)}</span><strong>${esc(block.name || 'Не заполнено')}</strong>${block.contact ? `<span class="node-detail">${esc(block.contact)}</span>` : ''}${block.id === 'object' && block.address ? `<span class="node-detail">${esc(block.address)}</span>` : ''}</button><button class="node-add" data-add="${esc(block.id)}" aria-label="Добавить участника под блоком ${esc(block.role)}" title="Добавить участника">+</button></div>${hasChildren ? tree(block.id) : ''}</li>`;
+    return `<li><div class="node-wrap"><button class="scheme-node ${block.id === 'object' ? 'object-node' : ''} ${block.name ? 'is-filled' : ''}" data-edit="${esc(block.id)}" aria-label="${esc(block.role + (block.name ? ': ' + block.name : ': заполнить'))}"><span class="node-role">${esc(block.role)}</span><strong>${esc(block.name || 'Не заполнено')}</strong>${representativeText(block) ? `<span class="node-detail">${esc(representativeText(block))}</span>` : ''}${block.id === 'object' && block.address ? `<span class="node-detail">${esc(block.address)}</span>` : ''}</button><button class="node-add" data-add="${esc(block.id)}" aria-label="Добавить участника под блоком ${esc(block.role)}" title="Добавить участника">+</button></div>${hasChildren ? tree(block.id) : ''}</li>`;
   }).join('') + '</ul>';
   $('#scheme').innerHTML = '<div class="scheme-tree">' + tree(null) + '</div>';
   const filled = blocks.filter(block => block.name).length;
@@ -44,7 +45,7 @@ function openBlock(id: string | null, parent = 'object') {
   const parentChoices = blocks.filter(block => !excluded.has(block.id));
   $('#form-fields').innerHTML = (root ? '' : `<div class="form-row"><label class="field">Участник<select name="role" aria-label="Участник">${roles.map(role => `<option>${role}</option>`).join('')}</select></label><label class="field">Связан с блоком<select name="parent" aria-label="Связан с блоком">${parentChoices.map(block => `<option value="${esc(block.id)}">${esc(block.role + (block.name ? ' · ' + block.name : ''))}</option>`).join('')}</select></label></div><label class="field" id="custom-role-field" hidden>Название участника<input name="customRole" maxlength="100"></label>`)
     + field('name', root ? 'Название объекта' : 'Название организации', { required: true })
-    + (root ? field('address', 'Адрес объекта') + field('code', 'Шифр проекта') : `<div class="form-row">${field('inn', 'ИНН', { inputmode: 'numeric' })}${field('phone', 'Телефон', { inputmode: 'tel' })}</div>` + field('contact', 'Ответственный / представитель') + field('address', 'Адрес организации'))
+    + (root ? field('address', 'Адрес объекта') + field('code', 'Шифр проекта') : `<div class="form-row">${field('inn', 'ИНН', { inputmode: 'numeric' })}${field('phone', 'Телефон', { inputmode: 'tel' })}</div>` + `<fieldset class="representative-section"><legend>Представитель</legend><div class="form-row">${field('representativeName', 'ФИО представителя')}${field('representativePosition', 'Должность представителя')}</div></fieldset>` + field('address', 'Адрес организации'))
     + field('note', root ? 'Примечание' : 'Виды работ / примечание', { multiline: true });
   const form = $<HTMLFormElement>('#block-form');
   for (const [key, value] of Object.entries(editing)) {
@@ -76,11 +77,12 @@ $('#block-form').onsubmit = event => {
   if (!editing) return;
   const data = new FormData($<HTMLFormElement>('#block-form'));
   const next = { ...editing };
-  for (const key of ['name', 'inn', 'address', 'code', 'contact', 'phone', 'note'] as const) next[key] = String(data.get(key) ?? '').trim();
+  for (const key of ['name', 'inn', 'address', 'code', 'representativeName', 'representativePosition', 'phone', 'note'] as const) next[key] = String(data.get(key) ?? '').trim();
+  next.contact = next.representativeName;
   const name = $<HTMLInputElement>('[name="name"]');
   if (!next.name) { name.setCustomValidity('Введите название'); name.reportValidity(); name.oninput = () => name.setCustomValidity(''); return; }
   if (next.id !== 'object') {
-    next.role = String(data.get('role') === 'Другое' ? data.get('customRole') : data.get('role')).trim();
+    next.role = canonicalRole(String(data.get('role') === 'Другое' ? data.get('customRole') : data.get('role')).trim());
     next.parent = String(data.get('parent'));
     if (!next.role) return;
   }

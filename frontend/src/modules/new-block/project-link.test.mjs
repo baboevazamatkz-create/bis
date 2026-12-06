@@ -12,7 +12,7 @@ test('Known fields bind by meaning while manual and ambiguous values remain inta
 test('Only linked unchanged values update; deleting a source clears a stale linked value', () => {
   const slots = [{ id: 'a', semantic: 'object_name' }, { id: 'b', semantic: 'custom' }];
   const first = applyProject(slots, { b: 'Иванов' }, { b: { key: 'customer|contact', lastValue: 'Иванов' } }, blocks());
-  const next = blocks(); next[0].name = 'Корпус Б'; next[1].contact = 'Петров';
+  const next = blocks(); next[0].name = 'Корпус Б'; next[1].representativeName = 'Петров';
   const updated = applyProject(slots, { ...first.values, a: 'Моя правка' }, first.bindings, next);
   assert.equal(updated.values.a, 'Моя правка'); assert.equal(updated.bindings.a, undefined); assert.equal(updated.values.b, 'Петров');
   const deleted = applyProject(slots, updated.values, updated.bindings, [next[0]]);
@@ -45,4 +45,28 @@ test('Invalid transferred trees never overwrite existing project data', () => {
   r.send({ type: 'bis:project:update', revision: 1, blocks: data });
   assert.equal(r.updates.length, 0); assert.equal(r.saved.size, 0);
   assert.equal(r.replies.at(-1)[0].type, 'bis:project:error');
+});
+
+
+test('Developer and customer are the same BIS role without merging existing organizations', () => {
+  const rows = blocks(); rows[1].role = 'Заказчик';
+  const slots = [{ id: 'd', semantic: 'developer' }, { id: 'c', semantic: 'customer' }];
+  const result = applyProject(slots, {}, {}, rows);
+  assert.equal(result.values.d, 'Заказчик А'); assert.equal(result.values.c, 'Заказчик А');
+  rows.push({ ...rows[1], id: 'another-client', role: 'Застройщик', name: 'Другая организация' });
+  assert.equal(applyProject(slots, {}, {}, rows).values.d, undefined);
+});
+test('FIO and position are independent sources, and role paragraphs receive both', () => {
+  const rows = blocks(); rows[1].representativeName = 'Иванов И.И.'; rows[1].representativePosition = 'Директор';
+  const slots = [{ id: 'full', semantic: 'representative_developer' }, { id: 'name', semantic: 'representative_name', anchor: 'ФИО представителя заказчика' }, { id: 'job', semantic: 'representative_position', anchor: 'Должность представителя застройщика' }];
+  const result = applyProject(slots, {}, {}, rows);
+  assert.equal(result.values.full, 'Директор, Иванов И.И.'); assert.equal(result.values.name, 'Иванов И.И.'); assert.equal(result.values.job, 'Директор');
+  assert.equal(applyProject([{ id: 'ambiguous', semantic: 'representative_name' }], {}, {}, rows).values.ambiguous, undefined);
+});
+test('Old contacts and saved act links migrate without losing text or manual edits', () => {
+  const rows = blocks(); rows[1].representativePosition = 'Директор';
+  const result = applyProject([{ id: 'p', semantic: 'representative_customer' }], { p: 'Иванов' }, { p: { key: 'customer|contact', lastValue: 'Иванов' } }, rows);
+  assert.equal(result.values.p, 'Директор, Иванов'); assert.equal(result.bindings.p.key, 'customer|representative');
+  const explicitEmpty = validateProject([{ id: 'object', parent: null, role: 'Объект' }, { id: 'client', parent: 'object', role: 'Заказчик', contact: 'Старое значение', representativeName: '', representativePosition: 'Директор' }]);
+  assert.equal(explicitEmpty[1].representativeName, ''); assert.equal(explicitEmpty[1].contact, '');
 });

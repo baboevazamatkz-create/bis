@@ -1,11 +1,12 @@
+import { CLIENT_ROLE, canonicalRole, representativeFields } from './project-rules.js';
 export type Block = {
   id: string; parent: string | null; role: string; name: string; inn: string;
-  address: string; code: string; contact: string; phone: string; note: string;
+  address: string; code: string; contact: string; representativeName: string; representativePosition: string; phone: string; note: string;
 };
-export const roles = ['Заказчик', 'Технический заказчик', 'Застройщик', 'Генподрядчик', 'Подрядчик', 'Субподрядчик', 'Проектировщик', 'Строительный контроль', 'Другое'];
+export const roles = [CLIENT_ROLE, 'Технический заказчик', 'Генподрядчик', 'Подрядчик', 'Субподрядчик', 'Проектировщик', 'Строительный контроль', 'Другое'];
 export const storageKey = 'bis:project-structure:v1';
 export function emptyBlock(id: string, parent: string | null, role: string): Block {
-  return { id, parent, role, name: '', inn: '', address: '', code: '', contact: '', phone: '', note: '' };
+  return { id, parent, role: canonicalRole(role), name: '', inn: '', address: '', code: '', contact: '', representativeName: '', representativePosition: '', phone: '', note: '' };
 }
 export function initialBlocks(): Block[] {
   return [emptyBlock('object', null, 'Объект'), emptyBlock('customer', 'object', 'Заказчик'),
@@ -31,9 +32,11 @@ export function readBlocks(raw: string | null): Block[] {
     if (typeof data.id !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(data.id) || ids.has(data.id)) throw new Error('Некорректный идентификатор');
     ids.add(data.id);
     const result = emptyBlock(data.id, typeof data.parent === 'string' ? data.parent : null, '');
-    for (const key of ['role', 'name', 'inn', 'address', 'code', 'contact', 'phone', 'note'] as const) {
+    for (const key of ['role', 'name', 'inn', 'address', 'code', 'contact', 'representativeName', 'representativePosition', 'phone', 'note'] as const) {
       result[key] = typeof data[key] === 'string' ? data[key].slice(0, 2000) : '';
     }
+    Object.assign(result, representativeFields(data));
+    result.role = canonicalRole(result.role);
     return result;
   });
   const roots = blocks.filter(block => block.parent === null);
