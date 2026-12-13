@@ -68,17 +68,17 @@ def _answer(db: Session, user: User, body: ChatIn, progress=None, on_route=None,
         if own_session:
             selected_project = own_session.object_id
     if not selected_project:
-        from bis.agents.authoring_tasks import EXECUTIVE, intent
+        from bis.agents.authoring_tasks import intent
         from bis.brain.orchestrator import question_plan
         from bis.models import ConstructionObject
         from bis.services.executive_pipeline import is_work_report
 
-        if question_plan(body.message)['predicates'] or is_work_report(body.message) or intent(body.message) in EXECUTIVE:
+        if question_plan(body.message)['predicates'] or is_work_report(body.message) or intent(body.message):
             projects = db.scalars(select(ConstructionObject.id).where(ConstructionObject.organization_id == user.organization_id,
                 ConstructionObject.status == 'active').limit(2)).all()
             if len(projects) == 1:
                 selected_project = projects[0]
-            elif intent(body.message) in EXECUTIVE:
+            elif intent(body.message):
                 import re
 
                 candidates = db.scalars(select(ConstructionObject).where(

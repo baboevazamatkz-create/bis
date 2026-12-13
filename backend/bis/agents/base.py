@@ -364,8 +364,8 @@ ACT_NUDGE = ("Пользователь просит сделать, а ты не
 
 
 ASK_ACT = re.compile(r"\b(сделай|создай|подготовь|оформи|сформируй|собери|сгенерируй|нужно\s+(?:сделать|создать|подготовить|оформить|составить)|добавь|поменяй|исправь|внеси|зарегистрируй|составь|напиши|заведи|"
-                     r"поставь|запиши)\b", re.IGNORECASE)
-ACTION_OBJECT = re.compile(r"аоср|аоок|кс-?[23]|письм|черновик|поручени|задач|ведомост|\bакт\b|"
+                     r"поставь|запиши|ответь(?=\s+на\s+(?:письмо|претензию)\b))\b", re.IGNORECASE)
+ACTION_OBJECT = re.compile(r"аоср|аоок|кс-?[23]|письм|уведомлени|претензию|черновик|поручени|задач|ведомост|\bакт\b|"
                            r"объ[её]м|приход|расход|схем|черт[её]ж|списани|приказ|записк|инструкц|положени|регламент|протокол|документ", re.IGNORECASE)
 
 
@@ -466,16 +466,22 @@ def prefetch(ctx: AgentContext, question: str, k: int = 6) -> str:
 def org_brief(ctx: AgentContext) -> str:
     """Что есть в базе: объекты и договоры с id — чтобы агент не спрашивал то, что можно взять отсюда."""
     from bis.models import ConstructionObject, Contract, Counterparty
+    from bis.services.project_participants import current_contract_source
 
-    objs = ctx.db.scalars(select(ConstructionObject).where(ConstructionObject.organization_id == ctx.org_id)
+    scope = ctx.db.info.get('source_context')
+    project_id = scope.object_id if scope else None
+    objs = ctx.db.scalars(select(ConstructionObject).where(ConstructionObject.organization_id == ctx.org_id,
+                          ConstructionObject.id == project_id if project_id else True)
                           .order_by(ConstructionObject.created_at.desc()).limit(12)).all()
-    contracts = ctx.db.scalars(select(Contract).where(Contract.organization_id == ctx.org_id)
+    contracts = ctx.db.scalars(select(Contract).where(Contract.organization_id == ctx.org_id,
+                               Contract.object_id == project_id if project_id else True, Contract.status == 'active',
+                               current_contract_source(scope) if project_id else True)
                                .order_by(Contract.created_at.desc()).limit(12)).all()
     from bis.agents.grounding import inventory
 
     names = {o.id: o.name for o in objs}
     cps = {c.id: c.name for c in ctx.db.scalars(select(Counterparty).where(
-        Counterparty.id.in_([k.counterparty_id for k in contracts if k.counterparty_id]))).all()} if contracts else {}
+        Counterparty.organization_id == ctx.org_id, Counterparty.id.in_([k.counterparty_id for k in contracts if k.counterparty_id]))).all()} if contracts else {}
     lines = ["Данные организации (используй id в инструментах):", inventory(ctx)]
     lines += [f"- объект {('«' + o.code + '» ') if o.code else ''}{o.name[:120]} — id {o.id}" for o in objs]
     for k in contracts:
@@ -609,13 +615,15 @@ class Agent:
         from bis.agents.authoring_tasks import EXECUTIVE
 
         authoring = ctx.depth == 0 and bool(ctx.draft_task) and ctx.draft_task.get('kind') not in EXECUTIVE
-        if authoring:
+        simple_revision = ctx.draft_task.get('status') == 'created' and re.match(
+            r'(?i)^\s*(?:добавь|измени|исправь)\s+(?:приложени|тем[уы]|заголовок)', user_text)
+        if authoring and not simple_revision:
             from bis.agents.grounding import authoring_sources
 
             evidence = authoring_sources(ctx, by_name, user_text)
             if evidence:
                 messages.append(Message(role='system', content=evidence))
-        if authoring and 'find_document_examples' in by_name:
+        if authoring and ctx.draft_task.get('status') != 'created' and 'find_document_examples' in by_name:
             arguments = {'document_type': ctx.draft_task['kind'], 'purpose': user_text}
             content, error = by_name['find_document_examples'].run(ctx, arguments)
             remember(ctx, 'find_document_examples', arguments, content, error)

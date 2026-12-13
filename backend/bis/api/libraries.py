@@ -69,6 +69,26 @@ class Assignment(BaseModel):
     object_id: uuid.UUID | None = None
 
 
+class LetterPurpose(BaseModel):
+    purpose: Literal['auto', 'general', 'claim_reply']
+
+
+@router.patch('/versions/{version_id}/letter-purpose')
+def set_letter_purpose(version_id: uuid.UUID, body: LetterPurpose,
+                       db: Session = Depends(get_db), user: User = Depends(require('settings:write'))):
+    version, _, connection = version_owned(db, user, version_id, write=True, lock=True)
+    _check_review_project(db, connection)
+    if connection.level == 'knowledge' or not version.approved_at or version.form_kind != 'letter':
+        raise HTTPException(409, 'Выберите подтверждённую форму письма проекта или организации')
+    previous = (version.mapping or {}).get('letter_purpose', 'auto')
+    version.mapping = {**version.mapping, 'letter_purpose': body.purpose}
+    audit(db, user.organization_id, actor_type='user', actor=str(user.id), action='library.letter_purpose',
+          entity_type='library_version', entity_id=version.id,
+          details={'previous': previous, 'purpose': body.purpose, 'sha256': version.sha256})
+    db.commit()
+    return {'purpose': body.purpose}
+
+
 class ClassificationIn(BaseModel):
     category: str = Field(min_length=1, max_length=50)
 

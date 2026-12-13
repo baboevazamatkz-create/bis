@@ -193,7 +193,7 @@ def create_aosr(
 def render_letter_content(db: Session, storage: Storage, *, org_id: uuid.UUID, data: LetterData,
                           object_id: uuid.UUID | None = None, sample_id: str | None = None,
                           require_organization_form: bool = False, form_version_id: str | None = None,
-                          organization_only: bool = False, locked_basis: dict | None = None):
+                          organization_only: bool = False, locked_basis: dict | None = None, purpose=None):
     """Render from the chosen source, including revisions of the same draft."""
     from bis.documents.templates import default_template, render_template, template_context
     from bis.services.document_authoring import adapt_layout, reconcile_archive_identity
@@ -232,7 +232,7 @@ def render_letter_content(db: Session, storage: Storage, *, org_id: uuid.UUID, d
     if not sample_id:
         try:
             file_bytes = render_library_form(db, storage, org_id, 'letter', data, object_id,
-                organization_only=organization_only, version_id=form_version_id)
+                organization_only=organization_only, version_id=form_version_id, purpose=purpose)
             basis['library_form'] = db.info['used_library_form']
             basis['mode'] = 'approved_library_form'
         except MissingFormError:
@@ -299,7 +299,7 @@ def _verify_letter_file(content: bytes, data: LetterData) -> None:
     if not text.strip():
         raise ValueError('Созданный DOCX пуст')
     sentences = [re.sub(r'\s+', ' ', part).strip().casefold() for part in data.body if part.strip()]
-    if sentences and not any(sentence[:20] in text for sentence in sentences):
+    if sentences and not all(sentence in text for sentence in sentences):
         raise ValueError('Форма не заполнила текст письма; проверьте карту полей')
 
 
@@ -307,7 +307,7 @@ def create_letter(
     db: Session, storage: Storage, *, org_id: uuid.UUID, data: LetterData, created_by: str,
     object_id: uuid.UUID | None = None, contract_id: uuid.UUID | None = None, sample_id: str | None = None,
     require_organization_form: bool = False, form_version_id: str | None = None,
-    organization_only: bool = False,
+    organization_only: bool = False, purpose: str | None = None,
 ) -> Document:
     data.date = data.date or date.today()
     if not data.number:
@@ -317,7 +317,7 @@ def create_letter(
         data.number = pattern.format(seq=seq, yy=f"{data.date.year % 100:02d}", yyyy=data.date.year)
     file_bytes, basis, data = render_letter_content(db, storage, org_id=org_id, data=data, object_id=object_id,
         sample_id=sample_id, require_organization_form=require_organization_form,
-        form_version_id=form_version_id, organization_only=organization_only)
+        form_version_id=form_version_id, organization_only=organization_only, purpose=purpose)
 
     title = f"Исх. № {data.number}: {data.subject[:200]}"
     return save_document(
@@ -339,6 +339,9 @@ def revise_letter(db: Session, storage: Storage, doc: Document, changes: dict[st
     allowed = {'subject', 'body', 'attachments', 'addressee', 'signer_name', 'signer_position', 'greeting', 'in_reply_to'}
     if not changes or not set(changes) <= allowed:
         raise ValueError('Нет допустимых изменений письма')
+    changes = {k: v for k, v in changes.items() if getattr(data, k) != v}
+    if not changes:
+        return doc
     data = LetterData.model_validate({**data.model_dump(mode='python'), **changes})
     content, revised_basis, data = render_letter_content(db, storage, org_id=doc.organization_id, data=data,
         object_id=doc.object_id, locked_basis=basis)
@@ -346,15 +349,22 @@ def revise_letter(db: Session, storage: Storage, doc: Document, changes: dict[st
 
     old_digest = hashlib.sha256(storage.get(doc.file_key)).hexdigest()
     previous = list(original.get('revisions') or [])
-    previous.append({'sha256': old_digest, 'changed_fields': sorted(changes), 'actor': actor})
+    from datetime import UTC, datetime
+
+    previous.append({'sha256': old_digest, 'changed_fields': sorted(changes), 'actor': actor,
+                     'changed_at': datetime.now(UTC).isoformat(),
+                     'previous_values': {key: original.get(key) for key in changes}})
     evidence = list(original.get('field_evidence') or [])
+    user_edit = actor.startswith('user:')
+    if changes.keys() & {'signer_name', 'signer_position'}:
+        evidence = [row for row in evidence if row.get('field') != 'signer']
     for field, value in changes.items():
         evidence = [row for row in evidence if row.get('field') != field]
         from bis.services.source_values import value_record
 
-        evidence.append(value_record(field, value, 'document', source_type='user_correction',
+        evidence.append(value_record(field, value, 'document', source_type='user_correction' if user_edit else 'model_proposal',
                                      status='needs_authority_review' if field in {'signer_name', 'signer_position'}
-                                            else 'user_confirmed', method='user'))
+                                            else 'user_confirmed' if user_edit else 'needs_review', method='user' if user_edit else 'model'))
     doc.file_key = storage.put(content, doc.file_name or 'Письмо.docx', prefix=f'documents/{doc.organization_id}')
     doc.title = f'Исх. № {data.number}: {data.subject[:200]}'
     doc.data = {**original, **data.model_dump(mode='json'),

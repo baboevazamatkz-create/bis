@@ -5,7 +5,7 @@ import { PageHead, useObjects } from "../components";
 type Level = "knowledge" | "organization" | "project";
 interface Connection { id: string; level: Level; object_id: string | null; name: string; path: string; enabled: boolean; status: string; error: string | null; synced_at: string | null }
 interface Entry { field: string; target: string; anchor: string; mode: string }
-interface Mapping { format: string; entries: Entry[]; targets?: Record<string, string>; classification?: { category: string; status: string; method: string } }
+interface Mapping { letter_purpose?: string; format: string; entries: Entry[]; targets?: Record<string, string>; classification?: { category: string; status: string; method: string } }
 interface Version { id: string; revision: number; form_kind: string | null; mapping: Mapping; approved_at: string | null; source_id: string | null }
 interface FileRow { id: string; path: string; state: string; error: string | null; active_version_id: string; versions: Version[] }
 interface LibraryState { strict: boolean; connections: Connection[]; allowed_roots: string[]; form_fields: Record<string, string>; platform_admin: boolean }
@@ -100,9 +100,22 @@ export default function Libraries({ user }: { user: User }) {
         </>}
         <button className="btn small" onClick={() => void openFile(`/libraries/versions/${v.id}/file`, f.path)}>Оригинал</button>
         {canWrite && v.approved_at && v.form_kind === 'letter' && f.active_version_id === v.id &&
+          state?.connections.find(c => c.id === selected)?.level !== 'knowledge' && <>
+          <label>Применять бланк
+            <select disabled={busy} value={v.mapping?.letter_purpose ?? 'auto'} onChange={event => {
+              const purpose = event.target.value;
+              void action(() => api(`/libraries/versions/${v.id}/letter-purpose`, {
+                method: 'PATCH', json: { purpose },
+              }), 'Назначение сохранено для этой версии бланка');
+            }}>
+              <option value="auto">По названию файла</option>
+              <option value="general">Для обычных писем</option>
+              <option value="claim_reply">Для ответов на претензии</option>
+            </select>
+          </label>
           <button className="btn small" disabled={busy} onClick={() => void action(() => api('/documents/forms/preference', {
             method: 'POST', json: { kind: 'letter', version_id: v.id },
-          }), 'Форма письма сохранена как предпочтительная в своей области')}>Использовать для писем</button>}
+          }), 'Форма письма сохранена как предпочтительная в своей области')}>Предпочитать среди подходящих</button></>}
         {canWrite && /\.(docx|xlsx|pdf)$/i.test(f.path) && f.state === "ready" && f.active_version_id === v.id && <button className="btn small" disabled={busy} onClick={() => void edit(v)}>Настроить заполнение формы</button>}
         {canWrite && v.source_id && !v.form_kind && <button className="btn small" disabled={busy} onClick={() => void action(() => api(`/knowledge/sources/${v.source_id}`, { method: "PATCH", json: { status: "active" } }), "Статус редакции подтверждён")}>Подтвердить действующую редакцию</button>}
       </div>)}

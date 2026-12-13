@@ -262,8 +262,9 @@ export interface DocRef {
   title: string;
   status: string;
   number: string | null;
+  related_values?: DocRef['field_evidence'];
   field_evidence?: { field: string; value: unknown; entity_type: string; source: {
-    type: string; id?: string | null; version?: string | null; page?: number | null;
+    type: string; id?: string | null; version?: string | null; page?: number | null; fragment?: string | null; level?: string;
   }; status: string; current: boolean; conflicts: string[]; method: string }[];
 }
 
