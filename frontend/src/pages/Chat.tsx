@@ -1,3 +1,5 @@
+import SiteDrawing from "../components/SiteDrawing";
+import RecentFiles from "../components/RecentFiles";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { activeProject, api, download, fetchBlob, openFile, streamChat, type ChatReply, type Citation, type DocRef } from "../api";
 import Icon from "../components/Icon";
@@ -209,6 +211,7 @@ export default function Chat({ workspace = "platform" }: { workspace?: "platform
   const [sessions, setSessions] = useState<{ id: string; title: string }[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Msg[]>([]);
+  const editor = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [steps, setSteps] = useState<string[]>([]);
@@ -389,7 +392,11 @@ export default function Chat({ workspace = "platform" }: { workspace?: "platform
       </div>
       <div className="chat-main">
         <div className="chat-toolbar">
-          {startPage ? <div className="chat-start-title"><h1>Помощник ПТО</h1><p className="muted">Акты, схемы и ответы по документации выбранного проекта.</p></div> :
+          {startPage ? <div className="chat-start-title">
+            <div className="assistant-label"><Icon name="spark" size={18}/>Помощник ПТО</div>
+            <h1>С чем помочь <br/>по проекту?</h1>
+            <SiteDrawing/>
+          </div> :
             <div className="chat-identity"><span className="synapse-avatar"><Icon name="spark" size={18} /></span><div><strong>Оркестратор</strong><span>Помощник {executive ? "инженера ПТО" : "по проекту"}</span></div></div>}
           <button className="btn small chat-history-toggle" aria-expanded={showHistory} onClick={() => setShowHistory(!showHistory)}><Icon name="chat" size={15} />{showHistory ? "Закрыть историю" : "История"}</button>
           {!executive && <div className="field agent-picker">
@@ -465,10 +472,10 @@ export default function Chat({ workspace = "platform" }: { workspace?: "platform
         </div>
         {error && <div className="alert error">{error}</div>}
         <div className="chat-compose-area">
-          {startPage && <h2>С чем помочь по проекту?</h2>}
+
           <div className="composer">
           <textarea
-            aria-label="Сообщение Оркестратору"
+            ref={editor} aria-label="Сообщение Оркестратору"
             rows={2}
             value={text}
             placeholder="Спросите о проекте или опишите выполненную работу…"
@@ -480,6 +487,7 @@ export default function Chat({ workspace = "platform" }: { workspace?: "platform
               }
             }}
           />
+          {startPage && <a className="data-link" aria-label="Источники помощника" href="#/id/libraries"><Icon name="sources" size={17}/>Базы данных</a>}
           {(voice?.stt || executive) && (
             <button type="button" className={`btn ${recording ? "recording" : ""}`}
               title={voiceStatusFailed ? "Повторить проверку распознавания речи" : voice?.stt === false ? "Настроить распознавание речи" : "Голосовая команда"}
@@ -496,23 +504,26 @@ export default function Chat({ workspace = "platform" }: { workspace?: "platform
           </button>
         </div>
           {documentTitle && <p className="chat-document-context">{documentTitle}</p>}
-          {startPage ? <div className="suggestions chat-start-suggestions">
+          {startPage ? <><h2 className="task-heading">Быстрые задачи</h2><div className="suggestions chat-start-suggestions">
             {[
-              ["Подготовить АОСР", PTO_SUGGESTIONS[1], "documents"],
+              ["Подготовить АОСР", "Подготовь АОСР по загруженным документам на ", "documents"],
               ["Проверить комплект ИД", PTO_SUGGESTIONS[0], "check"],
               ["Найти нужный чертёж", "Помоги найти рабочий чертёж по проекту. Уточни, какие сведения нужны для поиска.", "project"],
-              ["Найти недостающие схемы", "Проверь, каких исполнительных схем не хватает по актам выбранного проекта.", "schemes"],
-            ].map(([label, question, icon]) => <button className="suggestion-card" key={label} onClick={() => void send(question)}>
-              <Icon name={icon} size={17} /><span>{label}</span>
+              ["Составить письмо", "Подготовь письмо заказчику по объекту о ", "mail"],
+            ].map(([label, question, icon]) => <button className="suggestion-card" key={label} onClick={() => {
+                setText(old => old.trim() ? old + "\n" + question : question);
+                requestAnimationFrame(()=>{const el=editor.current; if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length);}});
+              }}>
+              <Icon name={icon} size={20} /><span>{label}</span><Icon name="arrow" size={15}/>
             </button>)}
-          </div> : <div className="composer-caption"><span className="composer-keyboard">Enter ↵</span></div>}
+          </div></> : <div className="composer-caption"><span className="composer-keyboard">Enter ↵</span></div>}
         </div>
-        {startPage && <aside className="panel chat-recent">
-          <h2>Продолжить работу</h2>
-          {sessions.length && !showHistory ? sessions.slice(0, 4).map((s) => <button key={s.id} className="chat-recent-item" onClick={() => void openSession(s.id)}>
+        {startPage && <aside className="chat-recent"><section>
+          <div className="section-title"><h2>Недавние диалоги</h2><button onClick={()=>setShowHistory(!showHistory)}>История <Icon name="clock" size={15}/></button></div>
+          {sessions.length && !showHistory ? sessions.slice(0, 3).map((s) => <button key={s.id} className="chat-recent-item" onClick={() => void openSession(s.id)}>
             <Icon name="chat" size={17} /><span>{s.title}</span>
-          </button>) : <p className="muted">{showHistory ? "Выберите диалог в истории." : "Здесь появятся диалоги по проекту."}</p>}
-          <a className="chat-recent-link" href="#/id/documents"><Icon name="documents" size={17} />Перейти к актам и схемам</a>
+          </button>) : <div className="empty-shelf"><Icon name="chat" size={26}/>{showHistory ? "Выберите диалог в истории." : "Здесь появятся диалоги по проекту."}</div>}
+          </section><RecentFiles/>
         </aside>}
       </div>
     </div>
