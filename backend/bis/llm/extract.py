@@ -77,8 +77,8 @@ def normalize_answer(data: Any, schema: type[BaseModel]) -> Any:
 
     data = fix(data)
     if isinstance(data, dict):  # одиночный объект или строка там, где по схеме список
-        for name, field in schema.model_fields.items():
-            if getattr(field.annotation, "__origin__", None) is list and name in data and not isinstance(data[name], list) \
+        for name, model_field in schema.model_fields.items():
+            if getattr(model_field.annotation, "__origin__", None) is list and name in data and not isinstance(data[name], list) \
                     and data[name] is not None:
                 data[name] = [data[name]]
     return data
