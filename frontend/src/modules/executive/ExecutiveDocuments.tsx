@@ -1,3 +1,4 @@
+import ProjectPrompt from "../../components/ProjectPrompt";
 import { useEffect, useState, type ReactNode } from "react";
 import { activeProject, api, openFile, STATUS_LABELS } from "../../api";
 import { PageHead } from "../../components";
@@ -105,7 +106,7 @@ function ProjectWorkIndex({ navigation }: { navigation: ReactNode }) {
     </PageHead>
     {navigation}
     {error && <p className="alert error" role="alert">{error}</p>}
-    {(!project || data?.needs_project) && <p className="note">Выберите проект в верхней панели.</p>}
+    {(!project || data?.needs_project) && <ProjectPrompt/>}
     {project && !data && !error && <p className="muted" role="status">Загружаю структуру проекта…</p>}
     {data && !data.needs_project && <>
       {!data.indexed_documents && <div className="note">

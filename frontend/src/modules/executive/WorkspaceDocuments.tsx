@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { activeProject, api, DEMO, download, openFile, setActiveProject, STATUS_LABELS, type DocumentRow } from '../../api';
 import { PageHead } from '../../components';
+import ProjectPrompt from "../../components/ProjectPrompt";
 import AosrForm from '../../pages/AosrForm';
 import { navigate } from '../navigation';
 import TaskComposer from './TaskComposer';
@@ -12,7 +13,7 @@ import { askAssistant } from './assistantTask';
 type Category = 'documents' | 'schemes' | 'project' | 'contracts';
 interface Item extends DocumentRow { reading_status: string; chunks: number; contract_kind: string; reading: { warnings?: string[]; empty_pages?: number[]; segments?: number; with_text?: number } }
 interface Result { documents: Item[]; total: number; has_more: boolean; needs_project: boolean }
-const TITLES = { documents: 'Исполнительная документация', schemes: 'Исполнительные схемы', project: 'Проект', contracts: 'Договоры' };
+const TITLES = { documents: 'Общий реестр', schemes: 'Исполнительные схемы', project: 'Проект', contracts: 'Договоры' };
 const PLACEHOLDERS = {
   documents: 'Например: подготовь АООК на фундаментную плиту по имеющимся актам и протоколам…',
   schemes: 'Например: подготовь исполнительную схему участка 123 по проекту и загруженной съёмке…',
@@ -101,6 +102,7 @@ export default function WorkspaceDocuments({ category, canWrite = false, openPro
       });
       setProjectName('');
       setProjectCode('');
+      if (openProjectForm) navigate('id', 'project');
       setActiveProject(project.id);
       window.dispatchEvent(new Event('bis:objects'));
       void load();
@@ -117,21 +119,18 @@ export default function WorkspaceDocuments({ category, canWrite = false, openPro
   return <>
     <PageHead title={TITLES[category]} description={category === 'project' ? 'Рабочие чертежи, спецификации и состояние их чтения. Вопрос можно задать по любому документу.' :
       category === 'contracts' ? 'Генподряд и субподряд выбранного проекта. Условия и ответы — с привязкой к оригиналам.' :
-      'Перечень документов, состояние готовности и задания на подготовку — без ручного заполнения реквизитов.'}>
+      category === 'schemes' ? 'Готовые схемы и замечания к актам, для которых ещё нужны схемы.' :
+      'Акты, письма и журналы. Выберите документ, чтобы открыть его или задать вопрос.'}>
       {category === 'documents' && canWrite && <button className="btn" onClick={() => setCreatingAosr(true)}>Создать АОСР</button>}
       {category === 'documents' && <button className="btn primary" disabled={checking || !activeProject()} onClick={() => void checkPackage()}>
         {checking ? 'Проверяю…' : 'Проверить комплектность'}
       </button>}
       <button className="btn" disabled={busy} onClick={() => void load()}>Обновить список</button>
       <button className="btn" onClick={() => navigate('id', 'libraries')}>Подключить документы</button>
-      {category === 'project' && canWrite && activeProject() &&
-        <button className="btn danger" disabled={deletingProject} onClick={() => void deleteProject()}>
-          {deletingProject ? 'Удаление проекта…' : 'Удалить проект…'}
-        </button>}
     </PageHead>
     {navigation}
     {error && <div role="alert" className="alert error">{error}</div>}
-    {category === 'project' && canWrite && <details className="panel compact-panel" open={openProjectForm || undefined}>
+    {category === 'project' && canWrite && (activeProject() || openProjectForm) && <details className="panel compact-panel" open={openProjectForm || undefined}>
       <summary>Добавить проект</summary>
       <form className="row" onSubmit={(e) => { e.preventDefault(); if (projectName.trim() && !creatingProject) void createProject(); }}>
         <label className="field">Название<input autoFocus={openProjectForm} required maxLength={300} value={projectName} onChange={(e) => setProjectName(e.target.value)} /></label>
@@ -139,7 +138,7 @@ export default function WorkspaceDocuments({ category, canWrite = false, openPro
         <button className="btn primary" disabled={creatingProject || !projectName.trim()}>Создать проект</button>
       </form>
     </details>}
-    {data?.needs_project && <div className="note">Выберите объект вверху страницы, чтобы видеть его документы и задавать вопросы по проекту.</div>}
+    {data?.needs_project && !openProjectForm && <ProjectPrompt/>}
     {category === 'project' && !DEMO && activeProject() && <ProjectStructure key={activeProject()} projectId={activeProject()} />}
     <div className="document-workbench">
     <div className="panel document-register">
@@ -151,12 +150,12 @@ export default function WorkspaceDocuments({ category, canWrite = false, openPro
       <div className="row workspace-search"><input aria-label="Поиск документов" placeholder="Имя файла, номер документа или фрагмент текста" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') searchNow(); }} />
         <button className="btn" disabled={busy} onClick={searchNow}>Найти в списке</button>{appliedQuery && <button className="btn small" onClick={() => { setQuery(''); setAppliedQuery(''); }}>Сбросить поиск</button>}</div>
       <div className="row section-list-header"><h2>Документы {data ? `· ${data.total}` : ''}</h2>
-        <div className="tabs">{(category === 'contracts' ? [['all','Все'], ['general','Генподряд'], ['subcontract','Субподряд'], ['unclassified','Вид не определён']] :
+        {category !== 'project' && <div className="tabs">{(category === 'contracts' ? [['all','Все'], ['general','Генподряд'], ['subcontract','Субподряд'], ['unclassified','Вид не определён']] :
           category === 'documents' || category === 'schemes' ? [['all','Все'], ['ready','Готово'], ['pending','На подготовке']] : [['all','Все']]).map(([key,label]) =>
-          <button key={key} className={`tab ${filter === key ? 'active' : ''}`} onClick={() => setFilter(key)}>{label}</button>)}</div>
+          <button key={key} className={`tab ${filter === key ? 'active' : ''}`} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label}</button>)}</div>}
       </div>
       {busy && !data && <p className="muted">Загружаю документы…</p>}
-      {data && !rows.length && <p className="muted">Документов в этом списке пока нет. Подключите папку в «Базах данных» или дайте задание помощнику.</p>}
+      {data && !rows.length && <p className="muted">{appliedQuery ? 'По запросу ничего не найдено. Измените запрос или сбросьте поиск.' : filter !== 'all' ? 'В загруженной части списка нет документов с выбранным статусом.' : 'Документов в этом списке пока нет. Подключите папку в «Базах данных» или дайте задание помощнику.'}</p>}
       <div className="workspace-documents">{rows.map((doc) => <article key={doc.id} className={`workspace-document ${selected?.id === doc.id ? 'selected' : ''}`}>
         <div className="workspace-document-copy"><strong>{doc.title}</strong><p className="small muted">{doc.file_name || doc.number || 'Документ BIS'}</p>
           <div className="row"><span className={`badge ${doc.status}`}>{STATUS_LABELS[doc.status] ?? doc.status}</span>
@@ -183,6 +182,7 @@ export default function WorkspaceDocuments({ category, canWrite = false, openPro
           <button className="btn small" onClick={() => askAssistant(`Проверь замечания к акту «${item.title}».`, item.document_id, item.title)}>Спросить по акту</button>
         </details>)}
       </section>}
+      <h2 className="tools-heading">Задание помощнику</h2>
       <TaskComposer placeholder={PLACEHOLDERS[category]} documentId={selected?.id} title={selected?.title} />
       {selected && <button className="btn small" onClick={() => setSelected(null)}>Снять выбор документа</button>}
       {category === 'documents' && <RunList canWrite={canWrite} />}
@@ -193,5 +193,12 @@ export default function WorkspaceDocuments({ category, canWrite = false, openPro
       </div>}
     </aside>
     </div>
+    {category === 'project' && canWrite && activeProject() && <details className="panel project-admin">
+      <summary>Управление проектом</summary>
+      <p className="muted">Удаление касается выбранного объекта. Перед продолжением проверьте его название.</p>
+        <button className="btn danger" disabled={deletingProject} onClick={() => void deleteProject()}>
+          {deletingProject ? 'Удаление проекта…' : 'Удалить проект…'}
+        </button>
+    </details>}
   </>;
 }

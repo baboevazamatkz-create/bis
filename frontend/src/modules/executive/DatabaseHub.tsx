@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { activeProject, api, type User } from '../../api';
 import { ConfirmButton, PageHead } from '../../components';
+import ProjectPrompt from "../../components/ProjectPrompt";
 import DocumentFormReview, { type FormReview, type PreparedForm } from './DocumentFormReview';
 import VoiceSetup from './VoiceSetup';
 
@@ -33,6 +34,8 @@ function FileCoverage({ file }: { file: Pick<FileRow, 'path' | 'state' | 'readin
 export default function DatabaseHub({ user, openVoiceSetup = false }: { user: User; openVoiceSetup?: boolean }) {
   const filePicker = useRef<HTMLInputElement | null>(null);
   const folderPicker = useRef<HTMLInputElement | null>(null);
+  const [fileFilter, setFileFilter] = useState('');
+  const [problemsOnly, setProblemsOnly] = useState(false);
   const [level, setLevel] = useState<Level>('project');
   const [state, setState] = useState<State | null>(null);
   const [reading, setReading] = useState<ReadingStatus | null>(null);
@@ -109,13 +112,19 @@ export default function DatabaseHub({ user, openVoiceSetup = false }: { user: Us
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
+      if (controller.signal.aborted) return;
+      if (document.hidden) {timer = setTimeout(poll, 8000); return;}
       if (refreshing.current) { timer = setTimeout(poll, 100); return; }
       try { await load(controller.signal); }
       catch (e) { if (!controller.signal.aborted) setError((e as Error).message); }
       if (!controller.signal.aborted) timer = setTimeout(poll, 8000);
     };
+    function resume() {
+      if (!document.hidden && !refreshing.current) {clearTimeout(timer); void poll();}
+    }
+    document.addEventListener('visibilitychange', resume);
     void poll();
-    return () => { mounted.current = false; controller.abort(); clearTimeout(timer); };
+    return () => { document.removeEventListener('visibilitychange', resume); mounted.current = false; controller.abort(); clearTimeout(timer); };
   }, [level]);
   async function action(fn: () => Promise<unknown>, success: string, scope = 'database', label = 'Обрабатываю базу…') {
     if (running.current.has(scope)) return;
@@ -159,20 +168,34 @@ export default function DatabaseHub({ user, openVoiceSetup = false }: { user: Us
     if (filePicker.current) filePicker.current.value = '';
     if (folderPicker.current) folderPicker.current.value = '';
   }
+  function showSettings(selector: string) {
+    const panel = document.querySelector<HTMLDetailsElement>(selector);
+    if (!panel) return;
+    panel.open = true;
+    panel.querySelector('summary')?.focus({preventScroll:true});
+    panel.scrollIntoView({block:'start'});
+  }
   const connections = state?.connections.filter((c) => c.level === level && (level !== 'project' || c.object_id === activeProject())) ?? [];
   const allFiles = connections.flatMap((c) => files[c.id] ?? []);
-  const readingProblems = allFiles.filter((f) => f.state === 'error' || f.state === 'partial' || f.reading_status === 'unknown');
+  const needsReview = (f: FileRow) => f.state === 'error' || f.state === 'partial' || f.reading_status === 'unknown';
+  const readingProblems = allFiles.filter(needsReview);
+  const query = fileFilter.trim().toLocaleLowerCase();
+  const matches = (f: FileRow) => (!problemsOnly || needsReview(f)) && f.path.toLocaleLowerCase().includes(query);
+  const filtering = !!query || problemsOnly;
   return <>
-    <PageHead title="Базы данных" description="Подключения, состояние документов и настройки чтения." />
+    <PageHead title="Базы данных" description="Подключения, состояние документов и настройки чтения.">
+      <button className="btn" onClick={()=>showSettings('#model-settings')}>Настроить ИИ</button>
+      <button className="btn" onClick={()=>showSettings('#voice-settings details')}>Настроить голос</button>
+    </PageHead>
     {(error || message) && <div className="workspace-feedback">{error && <div className="alert error" role="alert">{error}</div>}{message && <div className="note" role="status">{message}</div>}</div>}
     <div className="row"><p className="small muted">{state?.strict ? 'Ответы и формы — только из подключённых баз и документов активного проекта.' : 'Строгий режим источников выключен.'}</p>
       {canWrite && state && <button className="btn small" disabled={busy} onClick={() => void action(() => api('/libraries/policy', { method: 'PUT', json: { strict: !state.strict } }), 'Режим источников обновлён.')}>{state.strict ? 'Изменить режим источников' : 'Использовать только мои базы'}</button>}</div>
-    <div className="database-tabs">{(Object.entries(LABELS) as [Level,string][]).map(([id,label]) => <button key={id} className={`database-tab ${level === id ? 'active' : ''}`} aria-pressed={level === id} onClick={() => { setLevel(id); setConnecting(false); }}>{label}</button>)}</div>
+    <div className="database-tabs">{(Object.entries(LABELS) as [Level,string][]).map(([id,label]) => <button key={id} className={`database-tab ${level === id ? 'active' : ''}`} aria-pressed={level === id} onClick={() => { setLevel(id); setConnecting(false); setProblemsOnly(false); setFileFilter(""); }}>{label}</button>)}</div>
     <div className="document-workbench">
     <div className="panel">
       <div className="section-list-header row"><div><h2>{LABELS[level]}</h2><p className="small muted">{level === 'knowledge' ? 'Нормативы, стандарты, шаблоны и формы.' : level === 'project' ? 'РД, журналы, акты, схемы, сертификаты и договоры активного объекта.' : 'Реквизиты, регламенты и документы вашей организации.'}</p></div>
         {canWrite && <button className="btn primary" disabled={level === 'project' && !activeProject() || level === 'knowledge' && !state?.platform_admin} onClick={() => setConnecting(!connecting)}>Подключить базу</button>}</div>
-      {level === 'project' && !activeProject() && <p className="note">Сначала выберите объект вверху страницы.</p>}
+      {level === 'project' && !activeProject() && <ProjectPrompt/>}
       {canWrite && <div className="row">
         <input hidden type="file" multiple ref={filePicker} onChange={(e) => void uploadFiles(e.target.files)} />
         <input hidden type="file" multiple ref={(node) => { folderPicker.current = node; node?.setAttribute('webkitdirectory', ''); }} onChange={(e) => void uploadFiles(e.target.files)} />
@@ -188,8 +211,14 @@ export default function DatabaseHub({ user, openVoiceSetup = false }: { user: Us
           setConnecting(false); setPath('');
         }, 'Папка подключена. Началось чтение файлов.')}>Подключить и прочитать</button></div>
         <p className="small muted">Разрешённые каталоги: {state?.allowed_roots.join(', ') || 'не настроены'}</p></div>}
+      {allFiles.length > 0 && <div className="library-filter">
+        <input type="search" aria-label="Фильтр файлов базы" placeholder="Найти файл по имени или пути" value={fileFilter} onChange={e=>setFileFilter(e.target.value)}/>
+        <button className="btn small" aria-pressed={problemsOnly} onClick={()=>setProblemsOnly(!problemsOnly)}>Требуют внимания · {readingProblems.length}</button>
+        {filtering && <button className="btn small" onClick={()=>{setFileFilter('');setProblemsOnly(false);}}>Сбросить</button>}
+      </div>}
+      {filtering && !allFiles.some(matches) && <p role="status">Нет подходящих файлов</p>}
       {!connections.length && <p className="muted">База пока не подключена.</p>}
-      {connections.map((c) => <div className="database-connection" key={c.id}>
+      {connections.filter(c=> !filtering || files[c.id]?.some(matches)).map((c) => <div className="database-connection" key={c.id}>
         <div className="row section-list-header"><div><strong>{c.name}</strong><p className="small muted">{c.path}</p><span className="small">{c.enabled ? STATES[c.status] ?? c.status : c.status === 'empty' ? 'Очищена' : 'Отключена'}</span></div>
           {canWrite && (c.level !== 'knowledge' || state?.platform_admin) && <div className="row">
             <button className="btn small" disabled={busy} onClick={() => void action(async () => {
@@ -200,7 +229,7 @@ export default function DatabaseHub({ user, openVoiceSetup = false }: { user: Us
           </div>}
         </div>
         {c.error && <p className="small text-bad">{c.error}</p>}
-        <details open={level === 'project' || undefined}><summary>Файлы и ошибки чтения · {files[c.id]?.length ?? 0}</summary><div className="database-files">{files[c.id]?.map((f) => <div key={f.id}><strong className="small">{f.path}</strong><span className={['error', 'partial'].includes(f.state) ? 'text-bad small' : 'muted small'}>{STATES[f.reading_status ?? f.state] ?? f.state}</span><FileCoverage file={f} />{f.error && <p className="small text-bad">{f.error}</p>}
+        <details open={filtering || level === 'project' || undefined}><summary>Файлы и ошибки чтения · {files[c.id]?.filter(matches).length ?? 0}</summary><div className="database-files">{files[c.id]?.filter(matches).map((f) => <div key={f.id}><strong className="small">{f.path}</strong><span className={['error', 'partial'].includes(f.state) ? 'text-bad small' : 'muted small'}>{STATES[f.reading_status ?? f.state] ?? f.state}</span><FileCoverage file={f} />{f.error && <p className="small text-bad">{f.error}</p>}
           <div className="row">
             {canWrite && (c.level !== 'knowledge' || state?.platform_admin) && f.source_kind === 'norm' && f.source_status === 'unknown' && <button className="btn small" disabled={busy} onClick={() => void action(() => api(`/knowledge/sources/${f.source_id}`, { method: 'PATCH', json: { status: 'active' } }), 'Редакция норматива подтверждена.')}>Подтвердить действующую редакцию</button>}
             {f.versions?.filter((v) => v.id === f.active_version_id).map((v) => {
@@ -259,14 +288,14 @@ export default function DatabaseHub({ user, openVoiceSetup = false }: { user: Us
     {formReview && <DocumentFormReview key={JSON.stringify([formReview.id, formReview.kind, !!formReview.mapping.example, !!formReview.approved])}
       form={formReview} canPreview={canWrite}
       onClose={() => setFormReview(null)} onApproved={refresh} />}
-    <VoiceSetup open={openVoiceSetup} canWrite={canWrite} available={reading?.local_setup_available}
+    <div id="voice-settings"><VoiceSetup open={openVoiceSetup} canWrite={canWrite} available={reading?.local_setup_available}
       configured={reading?.voice.stt} usesOpenAI={reading?.selected_base_url?.replace(/\/+$/, '') === 'https://api.openai.com/v1'}
       onSave={(stt) => {
         configRevision.current++;
         setReading((current) => current && { ...current, voice: { ...current.voice, stt } });
         refresh();
-      }} />
-    <details className="panel"><summary>ИИ и качество чтения</summary>
+      }} /></div>
+    <details id="model-settings" className="panel"><summary>ИИ и качество чтения</summary>
       {Object.entries(pending).filter(([id]) => id !== 'database').map(([id, label]) => <p role="status" key={id}>{label}</p>)}
       <p className="small">Языковая модель: {!reading ? 'получаю состояние…' : reading.text_configured ? 'настройки сохранены' : 'не настроена'} · OCR: {!reading ? 'получаю состояние…' : reading.ocr_configured ? 'настройки сохранены' : 'не настроен'} · чтение чертежей зрением: {reading?.vision_configured ? 'настроено' : 'не подключено'} · голос: {reading?.voice.stt ? 'настроен' : 'не подключён'}</p>
       {reading && <p className="small muted">Текущая языковая модель: {reading.selected_provider || 'не выбрана'} · {reading.selected_provider === 'ollama' ? 'ключ не требуется' : `ключ ${reading.provider_key_configured ? 'сохранён' : 'не задан'}`}. OCR: {reading.ocr_provider === 'anthropic' ? 'Claude Vision' : reading.ocr_provider === 'openai' ? 'OpenAI Vision' : reading.ocr_provider === 'yandex' ? 'Яндекс OCR' : 'не подключён'}.</p>}
