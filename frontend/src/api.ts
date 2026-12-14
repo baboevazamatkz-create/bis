@@ -256,18 +256,22 @@ export interface Citation {
 }
 
 export interface DocRef {
+  claim_checks?: import('./pages/Verification').Claim[];
+  rule_checks?: import('./pages/Verification').Check[];
   created?: boolean;
   id: string;
   kind: string;
   title: string;
   status: string;
   number: string | null;
+  related_values?: DocRef['field_evidence'];
   field_evidence?: { field: string; value: unknown; entity_type: string; source: {
-    type: string; id?: string | null; version?: string | null; page?: number | null;
+    type: string; id?: string | null; version?: string | null; page?: number | null; fragment?: string | null; level?: string;
   }; status: string; current: boolean; conflicts: string[]; method: string }[];
 }
 
 export interface ChatReply {
+  claim_checks?: DocRef['claim_checks'];
   session_id: string;
   agent: string;
   agent_title: string;

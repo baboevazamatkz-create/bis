@@ -510,47 +510,78 @@ class LetterArgs(BaseModel):
 
 @tool("create_letter_draft", "Создать черновик исходящего письма на бланке организации.", scopes=("documents:write",))
 def create_letter_draft(ctx: AgentContext, args: LetterArgs) -> dict:
-    from bis.services.project_participants import recipient
+    from bis.services.library_access import SourceContext
+    from bis.services.project_participants import current_contract_source, recipient
 
     org = ctx.db.get(Organization, ctx.org_id)
     project_ref = args.object_id or ctx.focus.get("object")
+    scope = ctx.db.info.get('source_context')
+    if scope and scope.object_id:
+        if project_ref and object_ref(ctx, project_ref) != scope.object_id:
+            raise ValueError('Адресат относится к другому проекту')
+        project_ref = str(scope.object_id)
     project = ctx.db.get(ConstructionObject, object_ref(ctx, project_ref)) if project_ref else None
     contract = contract_row(ctx, args.contract_id, object_id=project.id if project else None) if args.contract_id else None
+    if contract and contract.status != 'active':
+        raise ValueError('Выбранный договор не действует')
     if not project and contract and contract.object_id:
         project = ctx.db.get(ConstructionObject, object_ref(ctx, str(contract.object_id)))
     if not project and (args.recipient_role or args.recipient_id):
         project = ctx.db.get(ConstructionObject, object_ref(ctx, None))
+    current_scope = SourceContext(ctx.org_id, project.id if project else None, True)
+    if contract and not ctx.db.scalar(select(Contract.id).where(
+            Contract.id == contract.id, current_contract_source(current_scope))):
+        raise ValueError('Оригинал договора отозван или недоступен в проекте')
     addressee = args.addressee
     request = (ctx.draft_task or {}).get('request', '')
     customer_request = bool(re.search(r'заказчик\w*', request, re.I))
-    role = args.recipient_role or ('developer' if customer_request and not args.recipient_id else None)
+    role = 'developer' if customer_request else args.recipient_role
+    if customer_request:
+        args = args.model_copy(update={'recipient_id': None})
+        addressee = None
     card = None
     if role or args.recipient_id or (contract and not addressee):
-        card = recipient(ctx.db, project, role=role, counterparty_id=args.recipient_id, contract=contract)
+        card = recipient(ctx.db, project, role=role, counterparty_id=args.recipient_id,
+                         contract=None if customer_request and project else contract)
+        if contract and customer_request and (not card or card['counterparty_id'] != str(contract.counterparty_id)):
+            raise ValueError('Сторона договора не совпадает с подтверждённым заказчиком проекта')
         if card and (not addressee or customer_request or args.recipient_id):
             addressee = [card[field] for field in ('head_position', 'name', 'head_name') if card[field]]
     used_card = bool(card and (not args.addressee or customer_request or args.recipient_id))
+    contract_choices = []
+    if customer_request and project and not card:
+        from bis.services.project_participants import registered_parties
+
+        options = [p['name'] for p in registered_parties(ctx.db, project)
+                   if p['role'] == 'developer' and p['counterparty_id']]
+        if len(options) > 1:
+            raise ValueError('Уточните заказчика в структуре проекта — ' + ', '.join(options))
     if project and used_card and not contract and card.get('counterparty_id'):
         matches = ctx.db.scalars(select(Contract).where(
             Contract.organization_id == ctx.org_id, Contract.object_id == project.id,
             Contract.counterparty_id == uuid.UUID(card['counterparty_id']),
-            Contract.status.notin_(['cancelled', 'replaced', 'rejected', 'terminated', 'archived'])).limit(2)).all()
+            Contract.status == 'active', current_contract_source(current_scope)).order_by(Contract.number).limit(8)).all()
         if len(matches) == 1:
             contract = matches[0]
+        elif matches:
+            contract_choices = [f'№ {c.number} от {c.date or "дата не указана"}' for c in matches]
     authority = None
     authority_conflicts = []
-    if project and not (args.signer_name or args.signer_position):
+    if project:
         appointments = ctx.db.scalars(select(Appointment).where(
             Appointment.organization_id == ctx.org_id, Appointment.object_id == project.id,
             Appointment.role.in_(['signer', 'organization_signer']))).all()
         active = [item for item in appointments if item.person and item.person.counterparty_id is None
                   and item.person.organization_id == ctx.org_id and item.order_number
+                  and (not item.order_date or item.order_date <= date.today())
                   and (not item.valid_from or item.valid_from <= date.today())
                   and (not item.valid_to or item.valid_to >= date.today())]
         if len(active) == 1:
             authority = active[0]
         elif len(active) > 1:
-            authority_conflicts = [str(item.id) for item in active]
+            authority_conflicts = [f'{item.person.full_name} — приказ № {item.order_number}' for item in active]
+        if appointments:
+            args = args.model_copy(update={'signer_position': None, 'signer_name': None})
     data = LetterData(
         sender=docsvc.party_from_org(org), in_reply_to=args.in_reply_to, addressee=addressee or ['[Адресат: уточнить по договору]'],
         subject=args.subject, greeting=args.greeting, body=args.body, attachments=args.attachments,
@@ -561,22 +592,32 @@ def create_letter_draft(ctx: AgentContext, args: LetterArgs) -> dict:
         executor=ctx.user.full_name,
     )
     chosen_form = ctx.db.info.get('selected_form_version_id') or args.form_version_id
+    if request and not ctx.db.info.get('selected_form_version_id'):
+        # Tool arguments alone do not constitute a user override of the approved form.
+        chosen_form = None
+        args = args.model_copy(update={'sample_id': None})
     doc = docsvc.create_letter(
         ctx.db, ctx.storage, org_id=ctx.org_id, data=data, created_by=f"agent:{ctx.agent_name}",
         object_id=project.id if project else None, contract_id=contract.id if contract else None,
         sample_id=None if chosen_form else args.sample_id,
         require_organization_form=bool(ctx.db.info.get('require_organization_letter_form')),
-        form_version_id=chosen_form,
+        form_version_id=chosen_form, purpose=request or args.subject,
         organization_only=bool(ctx.db.info.get('organization_letter_form_explicit')) and not chosen_form,
     )
     from bis.services.source_values import letter_evidence
 
     actual_data = LetterData.model_validate(doc.data)
     doc.data = {**doc.data, 'field_evidence': letter_evidence(org, project, contract, card if used_card else None, actual_data,
-        recipient_from_model=bool(args.addressee and not used_card),
+        recipient_from_model=bool(addressee and not used_card),
         signer_from_model=bool(args.signer_name or args.signer_position),
         signer_authority=authority, signer_conflicts=authority_conflicts,
         form=(doc.data or {}).get('library_form'), basis=(doc.data or {}).get('authoring', {}).get('basis'))}
+    if contract_choices:
+        from bis.services.source_values import value_record
+
+        doc.data = {**doc.data, 'field_evidence': [*doc.data['field_evidence'],
+            value_record('contract', None, 'contract', source_type='contract_card',
+                         status='conflict', conflicts=contract_choices)]}
     ref = _doc_ref(doc) | {'created': True, 'basis': (doc.data or {}).get('authoring', {}).get('basis')}
     ctx.documents.append(ref)
     ctx.created_document_ids.append(str(doc.id))

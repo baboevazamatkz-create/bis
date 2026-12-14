@@ -1,3 +1,4 @@
+import { Claims, RuleReview } from './Verification';
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { activeProject, api, download, fetchBlob, openFile, streamChat, type ChatReply, type Citation, type DocRef } from "../api";
 import Icon from "../components/Icon";
@@ -92,6 +93,7 @@ function Citations({ items, text, onError, expanded }: { items: Citation[]; text
 }
 
 function Docs({ items, onError }: { items: DocRef[]; onError: (message: string) => void }) {
+  const [revisions, setRevisions] = useState<Record<string, Partial<DocRef>>>({});
   if (!items?.length) return null;
   return (
     <div className="doc-cards">
@@ -100,25 +102,46 @@ function Docs({ items, onError }: { items: DocRef[]; onError: (message: string) 
           <span className="doc-chip-title" title={d.title}>{d.created && <small>Черновик · </small>}{d.title}</span>
           <button className="btn small" onClick={() => void openFile(`/documents/${d.id}/file`, d.title).catch((e) => onError(e.message))}>Открыть</button>
           <button className="btn small" onClick={() => void download(`/documents/${d.id}/file`, d.title).catch((e) => onError(e.message))} title="Скачать">⬇</button>
-          {!!d.field_evidence?.length && <details className="small"><summary>Использованные данные</summary>
-            {d.field_evidence.map((item) => <div key={item.field}>
+          <Claims rows={revisions[d.id]?.claim_checks ?? d.claim_checks}/>
+          {d.created && <RuleReview key={JSON.stringify([revisions[d.id]?.claim_checks, revisions[d.id]?.rule_checks])} id={d.id} initial={revisions[d.id]?.rule_checks ?? d.rule_checks}/>}
+          {!!(revisions[d.id]?.field_evidence ?? d.field_evidence)?.length && <details className="small"><summary>Использованные данные</summary>
+            {(revisions[d.id]?.field_evidence ?? d.field_evidence)?.map((item, i) => <div key={item.field + i}>
               <strong>{evidenceField[item.field] ?? item.field}</strong>: {Array.isArray(item.value) ? item.value.join(', ') : String(item.value ?? 'не определено')}
               {' · '}{evidenceSource[item.source.type] ?? item.source.type}{item.source.version ? ` · версия ${item.source.version}` : ''}
-              {' · '}{item.status === 'approved' || item.status === 'registry' || item.status === 'confirmed_authority'
+              {' · '}{item.status === 'user_confirmed' || item.status === 'approved' || item.status === 'registry' || item.status === 'confirmed_authority'
                 ? 'подтверждено' : item.status === 'missing' ? 'нет данных' : item.status === 'conflict' ? 'противоречие' : 'проверьте'}
+              {item.source.level && ' · ' + ({project: 'база проекта', organization: 'база организации', knowledge: 'общая база'}[item.source.level] ?? item.source.level)}
+              {!!item.conflicts?.length && <div>Варианты для проверки — {item.conflicts.join(' / ')}</div>}
             </div>)}
+          </details>}
+          {!!d.related_values?.length && <details className="small"><summary>Найденные основания</summary>
+            <p>Снимок на момент подготовки. Проверьте применимость к документу.</p>
+            {d.related_values.map((row, index) => {
+              const value = row.value as Record<string, string> | null;
+              const contract = d.related_values?.find(v => v.field === 'contract' && v.source.id === value?.contract_id);
+              const number = (contract?.value as { number?: string })?.number;
+              return <div key={index}>
+                {row.field === 'contract' ? <strong>Договор № {value?.number} {value?.subject} {value?.end_date}</strong>
+                  : row.field === 'obligation' ? <>Договор № {number}, {value?.description} · {value?.due || 'срок не указан'}</>
+                  : row.field === 'relation' ? <>Связь документов · {value?.relation} · {Array.isArray(value?.titles) && value.titles.join(' → ')}</>
+                  : <>{evidenceField[row.field] ?? row.field} · {String(row.value)} · {row.entity_type === 'planned' ? 'по проекту' : 'требует проверки'}</>}
+                {row.source.fragment && <> · {row.source.fragment}</>}
+                {row.source.page && <> · стр. {row.source.page}</>}
+                {row.conflicts?.map(message => <div key={message}>{message}</div>)}
+              </div>;
+            })}
           </details>}
           {d.kind === 'letter' && activeProject() && <button className="btn small" onClick={() => navigate('id', 'project')}>
             Исправить связи проекта для будущих писем
           </button>}
-          {d.created && d.kind === 'letter' && d.status === 'draft' && <LetterDraftEditor id={d.id} onError={onError} />}
+          {d.created && d.kind === 'letter' && d.status === 'draft' && <LetterDraftEditor id={d.id} onError={onError} onSaved={rows => setRevisions(prev => ({ ...prev, [d.id]: rows }))} />}
         </div>
       ))}
     </div>
   );
 }
 
-function LetterDraftEditor({ id, onError }: { id: string; onError: (message: string) => void }) {
+function LetterDraftEditor({ id, onError, onSaved }: { onSaved: (rows: Partial<DocRef>) => void; id: string; onError: (message: string) => void }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -138,12 +161,12 @@ function LetterDraftEditor({ id, onError }: { id: string; onError: (message: str
   async function save() {
     setBusy(true); setSaved(false);
     try {
-      await api(`/documents/${id}/letter-draft`, { method: 'PATCH', json: {
+      const result = await api<{ data: Partial<DocRef> }>(`/documents/${id}/letter-draft`, { method: 'PATCH', json: {
         subject: fields.subject, body: fields.body.split('\n').filter(Boolean),
         addressee: fields.addressee.split('\n').filter(Boolean),
         signer_name: fields.signer_name, signer_position: fields.signer_position,
       } });
-      setSaved(true); setOpen(false);
+      onSaved(result.data); setSaved(true); setOpen(false);
     } catch (error) { onError((error as Error).message); }
     finally { setBusy(false); }
   }
@@ -451,6 +474,7 @@ export default function Chat({ workspace = "platform" }: { workspace?: "platform
               <div className="bubble">{m.role === "assistant" ? <Rich onError={setError} citations={m.meta?.citations ?? []} text={m.content.replace(/^Источники:\s*\[\d[^\n]*$/gm, '').trim() || m.content} /> : m.content}</div>
               {m.role === "assistant" && (
                 <>
+                  <Claims rows={m.meta?.claim_checks}/>
                   <Docs items={m.meta?.documents ?? []} onError={setError} />
                   <Citations items={m.meta?.citations ?? []} text={m.content} onError={setError} expanded={executive && i === messages.length - 1 ? true : undefined} />
                   {(m.meta?.provider === "offline" || m.meta?.model === "offline") && <p className="small text-bad">Ответ получен без языковой модели. Проверьте подключение ИИ; поиск по документам доступен отдельно в разделе «Оркестратор».</p>}

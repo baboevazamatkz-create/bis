@@ -42,6 +42,8 @@ def examples(db, org_id, document_type, purpose='', limit=5):
         scope = bind_context(db, org_id)
     terms = TYPES.get(kind, (document_type,))
     predicates = [Document.kind == kind, *(Document.title.icontains(term, autoescape=True) for term in terms)]
+    mapped = select(LibraryVersion.document_id).where(LibraryVersion.document_id.is_not(None),
+        LibraryVersion.form_kind.is_not(None))
     library_paths = dict(db.execute(select(LibraryVersion.document_id, LibraryFile.relative_path)
         .join(LibraryFile, LibraryFile.id == LibraryVersion.file_id)
         .where(LibraryVersion.id.in_(active_versions(scope)))).all())
@@ -55,6 +57,7 @@ def examples(db, org_id, document_type, purpose='', limit=5):
             func.plainto_tsquery('russian', term)) for term in lookup_terms)))
     predicates.append(and_(Document.kind.in_(['other', 'unknown']), Document.id.in_(matching)))
     docs = db.scalars(select(Document).where(Document.organization_id == org_id, Document.file_key.is_not(None),
+        Document.id.notin_(mapped) if kind == 'letter' else True,
         Document.status.notin_(['replaced', 'cancelled', 'rejected']), or_(*predicates),
         or_(Document.data['library_version_id'].astext.is_(None), Document.id.in_(
             select(LibraryVersion.document_id).where(LibraryVersion.id.in_(active_versions(scope))))),
@@ -74,7 +77,8 @@ def examples(db, org_id, document_type, purpose='', limit=5):
         found.append({'id': str(doc.id), 'reference_type': 'document', 'title': doc.title, 'kind': doc.kind,
             'level': level, 'file_name': doc.file_name or '', '_file_key': doc.file_key,
             'outgoing': bool(OUTGOING.search(library_paths.get(doc.id, '') + ' ' + doc.title)),
-            'reading': (doc.data or {}).get('reading') or {}, 'source': doc.source})
+            'reading': (doc.data or {}).get('reading') or {}, 'source': doc.source,
+            'approved_example': doc.status in ('approved', 'signed') or classified == 'letter_example'})
     # Global library forms have no organization Document; still honor active versions and allowed connections.
     versions = db.execute(select(LibraryVersion, LibraryFile, LibraryConnection.level).join(LibraryFile,
         LibraryFile.id == LibraryVersion.file_id).join(LibraryConnection, LibraryConnection.id == LibraryFile.connection_id)
@@ -88,6 +92,8 @@ def examples(db, org_id, document_type, purpose='', limit=5):
     for item in found:
         title = item['title'].lower()
         item['score'] = (40 if item['kind'] == kind else 15) + {'organization': 30, 'project': 20, 'knowledge': 5}.get(item['level'], 0)
+        if item.get('approved_example') and item['level'] == 'organization':
+            item['score'] += 200
         item['score'] += 10 if item['file_name'].lower().endswith('.docx') else 0
         item['score'] += 100 if item.get('outgoing') and item['level'] == 'organization' else 0
         item['score'] += sum(3 for word in query_words if word in title)

@@ -68,17 +68,17 @@ def _answer(db: Session, user: User, body: ChatIn, progress=None, on_route=None,
         if own_session:
             selected_project = own_session.object_id
     if not selected_project:
-        from bis.agents.authoring_tasks import EXECUTIVE, intent
+        from bis.agents.authoring_tasks import intent
         from bis.brain.orchestrator import question_plan
         from bis.models import ConstructionObject
         from bis.services.executive_pipeline import is_work_report
 
-        if question_plan(body.message)['predicates'] or is_work_report(body.message) or intent(body.message) in EXECUTIVE:
+        if question_plan(body.message)['predicates'] or is_work_report(body.message) or intent(body.message):
             projects = db.scalars(select(ConstructionObject.id).where(ConstructionObject.organization_id == user.organization_id,
                 ConstructionObject.status == 'active').limit(2)).all()
             if len(projects) == 1:
                 selected_project = projects[0]
-            elif intent(body.message) in EXECUTIVE:
+            elif intent(body.message):
                 import re
 
                 candidates = db.scalars(select(ConstructionObject).where(
@@ -217,6 +217,9 @@ def _answer(db: Session, user: User, body: ChatIn, progress=None, on_route=None,
         result = agent.run(ctx, reg.tools, history, effective_request)
 
     result = finalize(ctx, result, effective_request)
+    from bis.services.claim_checks import check_claims
+
+    claims = check_claims(result.text, result.citations, ctx.claim_reviews) if result.provider and result.model else []
     saved_task = ctx.draft_task or ctx.suspended_task
     if session.object_id is None and saved_task.get('object_id') and saved_task.get('status') == 'created':
         session.object_id = uuid.UUID(saved_task['object_id'])
@@ -230,7 +233,7 @@ def _answer(db: Session, user: User, body: ChatIn, progress=None, on_route=None,
     db.add(ChatMessage(
         session_id=session.id, role="assistant", content=result.text, agent=agent_name,
         created_at=now + timedelta(microseconds=1),
-        meta={"citations": result.citations, "documents": result.documents, "trace": result.trace,
+        meta={"claim_checks": claims, "citations": result.citations, "documents": result.documents, "trace": result.trace,
               "provider": result.provider, "model": result.model, "routed_by": routed_by, "metrics": metrics,
               "awaits_draft_permission": ctx.draft_task.get('status') == 'awaiting_permission' and result.provider == 'executive_draft',
               "context": {"focus": ctx.focus, "selected_document": ctx.selected_document, "draft_task": saved_task}, "workspace": body.workspace},
@@ -243,6 +246,7 @@ def _answer(db: Session, user: User, body: ChatIn, progress=None, on_route=None,
         "agent_title": agent.title,
         "routed_by": routed_by,
         "text": result.text,
+        "claim_checks": claims,
         "citations": result.citations,
         "documents": result.documents,
         "trace": result.trace,

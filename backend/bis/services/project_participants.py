@@ -117,9 +117,17 @@ def _fields(row, columns):
     return {field: getattr(row, field) for field in columns}
 
 
+def current_contract_source(scope):
+    # Legacy registry-only contracts remain usable. A linked original must still be accessible.
+    originals = select(Document.id).where(document_predicate(scope), Document.status.notin_(INACTIVE),
+        or_(Document.source != 'generated', Document.status.in_(['approved', 'signed'])))
+    return or_(Contract.document_id.is_(None), Contract.document_id.in_(originals))
+
+
 def _project_contracts(db, project):
     return list(db.scalars(select(Contract).where(
         Contract.organization_id == project.organization_id, Contract.object_id == project.id,
+        current_contract_source(SourceContext(project.organization_id, project.id, True)),
         Contract.status.notin_(INACTIVE)).order_by(Contract.number, Contract.id)))
 
 

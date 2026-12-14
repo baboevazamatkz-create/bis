@@ -686,7 +686,7 @@ def filled(data, filename, mapping, values, *, target_values=None):
     return out.getvalue()
 
 
-def select_form(db, org_id, kind, object_id=None, *, organization_only=False, profile=None, version_id=None):
+def select_form(db, org_id, kind, object_id=None, *, organization_only=False, profile=None, version_id=None, purpose=None):
     scope = bind_context(db, org_id, object_id) if object_id else db.info.get('source_context') or bind_context(db, org_id)
     if scope.organization_id != org_id:
         scope = bind_context(db, org_id, object_id)
@@ -727,6 +727,27 @@ def select_form(db, org_id, kind, object_id=None, *, organization_only=False, pr
             if str(version.id) == str(selected):
                 return version
         raise ValueError('Выбранная подтверждённая форма недоступна в проекте или имеет другой вид')
+    if kind == 'letter' and purpose:
+        # A named specialist form only applies to the corresponding type of correspondence.
+        claim = re.compile(r'ответ\w*\s+на\s+претензи\w*', re.I)
+        special, general = [], []
+        paths = dict(db.execute(select(LibraryFile.id, LibraryFile.relative_path).where(
+            LibraryFile.id.in_([v.file_id for v, _ in choices]))).all())
+        for version, level in choices:
+            name = paths[version.file_id].rsplit('/', 1)[-1]
+            rule = version.mapping.get('letter_purpose', 'auto')
+            is_claim = rule == 'claim_reply' or (rule == 'auto' and claim.search(name))
+            (special if is_claim else general).append((version, level))
+        matching = general
+        if claim.search(purpose) and special:
+            matching = special if any(level != 'knowledge' for _, level in special) else (
+                [pair for pair in general if pair[1] != 'knowledge'] or special)
+        if not matching:
+            raise MissingFormError('Для назначения письма нет применимого бланка')
+        if preferred and preferred.get('version_id') in {str(v.id) for v, level in choices
+                                                        if (v, level) not in matching}:
+            preferred = None
+        choices = matching
     rank = {'project': 0, 'organization': 1, 'knowledge': 2}
     best = min(rank[level] for _, level in choices)
     found = [v for v, level in choices if rank[level] == best]
@@ -735,14 +756,22 @@ def select_form(db, org_id, kind, object_id=None, *, organization_only=False, pr
         if len(selected) != 1:
             raise ValueError('Сохранённая предпочтительная форма изменилась или отозвана; подтвердите выбор заново')
         return selected[0]
+    if kind == 'letter' and best == rank['knowledge']:
+        from bis.documents.templates import default_template
+        from bis.services.document_authoring import examples
+
+        if default_template(db, org_id, kind) or any(
+                e.get('approved_example') and e['level'] == 'organization'
+                for e in examples(db, org_id, kind, purpose or '')):
+            raise MissingFormError('Доступно оформление организации')
     if len(found) != 1:
         raise ValueError('Найдено несколько подтверждённых форм; выберите форму в задании')
     return found[0]
 
 
-def render(db, storage, org_id, kind, data, object_id=None, *, organization_only=False, profile=None, version_id=None):
+def render(db, storage, org_id, kind, data, object_id=None, *, organization_only=False, profile=None, version_id=None, purpose=None):
     version = select_form(db, org_id, kind, object_id, organization_only=organization_only, profile=profile,
-                          version_id=version_id)
+                          version_id=version_id, purpose=purpose or getattr(data, 'subject', None))
     item = db.get(LibraryFile, version.file_id)
     mapping = Mapping.model_validate(version.mapping)
     original = storage.get(version.file_key)
@@ -770,6 +799,7 @@ def render(db, storage, org_id, kind, data, object_id=None, *, organization_only
         values["permit"] = (PERMITS[data.permit].format(load=data.load_percent or "", conditions=data.conditions or "")
                             if data.permit else "")
     content = filled(original, item.relative_path, mapping, values)
+    connection = db.get(LibraryConnection, item.connection_id)
     db.info['used_library_form'] = {'version_id': str(version.id), 'sha256': version.sha256,
-        'file_name': item.relative_path.rsplit('/', 1)[-1], 'mime': version.mime}
+        'file_name': item.relative_path.rsplit('/', 1)[-1], 'mime': version.mime, 'level': connection.level}
     return content

@@ -13,7 +13,7 @@ def value_record(field, value, entity_type, *, source_type, source_id=None, sour
             'source': {'type': source_type, 'id': str(source_id) if source_id else None,
                        'version': str(source_version) if source_version else None,
                        'page': page, 'fragment': fragment},
-            'status': status, 'current': True, 'conflicts': conflicts or [], 'method': method}
+            'status': status, 'current': status not in ('missing', 'conflict') and source_type != 'unresolved', 'conflicts': conflicts or [], 'method': method}
 
 
 def letter_evidence(org, project, contract, recipient, data, *, recipient_from_model=False,
@@ -64,10 +64,11 @@ def letter_evidence(org, project, contract, recipient, data, *, recipient_from_m
         rows.append(value_record('form', form['file_name'], 'document', source_type='approved_library_form',
                                  source_id=form['version_id'], source_version=form['sha256'],
                                  status='approved', method='mapping'))
+        rows[-1]['source']['level'] = form.get('level')
     elif basis:
         sample = basis.get('sample') or {}
         rows.append(value_record('form', sample.get('title') or basis.get('mode'), 'document',
-                                 source_type=basis.get('mode', 'unresolved'), source_id=sample.get('id'),
+                                 source_type=basis.get('mode', 'unresolved'), source_id=basis.get('template_id') or sample.get('id'),
                                  source_version=basis.get('sha256'), status='needs_review', method='layout'))
     rows.append(value_record('subject', data.subject, 'document', source_type='draft_request',
                              status='needs_review', method='model'))

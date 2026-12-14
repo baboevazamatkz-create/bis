@@ -25,7 +25,7 @@ from bis.models import ConstructionObject, Document, KnowledgeSource, Organizati
 from bis.models.libraries import LibraryConnection, LibraryFile, LibraryVersion
 from bis.rag.reading import coverage_status
 from bis.security import has_scope
-from bis.services import docx_review
+from bis.services import corporate_rules, docx_review
 from bis.services import library_forms as forms
 from bis.services import library_sync as sync
 from bis.services.audit import audit
@@ -69,6 +69,73 @@ class Assignment(BaseModel):
     object_id: uuid.UUID | None = None
 
 
+class LetterPurpose(BaseModel):
+    purpose: Literal['auto', 'general', 'claim_reply']
+
+
+@router.patch('/versions/{version_id}/letter-purpose')
+def set_letter_purpose(version_id: uuid.UUID, body: LetterPurpose,
+                       db: Session = Depends(get_db), user: User = Depends(require('settings:write'))):
+    version, _, connection = version_owned(db, user, version_id, write=True, lock=True)
+    _check_review_project(db, connection)
+    if connection.level == 'knowledge' or not version.approved_at or version.form_kind != 'letter':
+        raise HTTPException(409, 'Выберите подтверждённую форму письма проекта или организации')
+    previous = (version.mapping or {}).get('letter_purpose', 'auto')
+    version.mapping = {**version.mapping, 'letter_purpose': body.purpose}
+    audit(db, user.organization_id, actor_type='user', actor=str(user.id), action='library.letter_purpose',
+          entity_type='library_version', entity_id=version.id,
+          details={'previous': previous, 'purpose': body.purpose, 'sha256': version.sha256})
+    db.commit()
+    return {'purpose': body.purpose}
+
+
+class PolicyReview(BaseModel):
+    items: list[corporate_rules.Rule] = Field(max_length=200)
+
+
+@router.post('/versions/{version_id}/rules')
+def review_rules(version_id: uuid.UUID, body: PolicyReview | None = None, offset: int = 0, db: Session = Depends(get_db),
+                 user: User = Depends(require('settings:write'))):
+    from bis.llm.gateway import get_gateway
+
+    version, _, connection = version_owned(db, user, version_id, write=True, lock=True)
+    scope = db.info.get('source_context')
+    if connection.level == 'project' and (not scope or scope.object_id != connection.object_id):
+        raise HTTPException(404, 'Выберите проект регламента')
+    classification = version.mapping.get('classification') or {}
+    source = db.get(KnowledgeSource, version.source_id) if version.source_id else None
+    if (not connection.enabled or connection.organization_id != user.organization_id or not source
+            or source.organization_id != user.organization_id or source.status != 'active'
+            or classification.get('category') != 'workflow_rule' or classification.get('status') != 'confirmed'):
+        raise HTTPException(409, 'Сначала подтвердите назначение действующего регламента')
+    if body is None:
+        if not offset and 'policy' in version.mapping:
+            return version.mapping['policy']
+        pages = version.mapping.get('proposed_rules') or {}
+        if str(offset) in pages:
+            return pages[str(offset)]
+        if offset and not any(part.get('next_offset') == offset for part in pages.values()):
+            raise HTTPException(409, 'Откройте предыдущую часть регламента')
+        proposal = corporate_rules.proposal_page(db, version, get_gateway(), offset)
+        version.mapping = {**version.mapping, 'proposed_rules': {**pages, str(offset): proposal}}
+        db.commit()
+        return proposal
+    pages = version.mapping.get('proposed_rules') or {}
+    if body.items and any(part.get('next_offset') and str(part['next_offset']) not in pages for part in pages.values()):
+        raise HTTPException(409, 'Сначала проверьте оставшиеся части регламента')
+    try:
+        items = [corporate_rules.confirm(db, version, rule) for rule in body.items]
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    result = {'items': items, 'sha256': version.sha256, 'confirmed_by': str(user.id),
+              'confirmed_at': dt.datetime.now(dt.UTC).isoformat()}
+    version.mapping = {**version.mapping, 'policy': result}
+    audit(db, user.organization_id, actor_type='user', actor=str(user.id), action='library.rules_confirm',
+          entity_type='library_version', entity_id=version.id, details={'count': len(items), 'sha256': version.sha256})
+    db.commit()
+    return result
+
+
 class ClassificationIn(BaseModel):
     category: str = Field(min_length=1, max_length=50)
 
@@ -85,6 +152,8 @@ def confirm_classification(version_id: uuid.UUID, body: ClassificationIn,
     classification = {'category': body.category, 'method': 'user', 'status': 'confirmed',
                       'confirmed_by': str(user.id), 'confirmed_at': dt.datetime.now(dt.UTC).isoformat()}
     version.mapping = {**(version.mapping or {}), 'classification': classification}
+    if body.category != 'workflow_rule':
+        version.mapping = {k: v for k, v in version.mapping.items() if k not in ('policy', 'proposed_rules')}
     if version.document_id:
         document = db.get(Document, version.document_id)
         if document:
@@ -316,7 +385,8 @@ def files(connection_id: uuid.UUID, db: Session = Depends(get_db), user: User = 
             'source_status': source.status if source else None,
             'active_version_id': f.active_version_id, 'versions': [
                 {'id': v.id, 'revision': v.revision, 'sha256': v.sha256, 'form_kind': v.form_kind,
-                 'mapping': v.mapping, 'approved_at': v.approved_at, 'source_id': v.source_id,
+                 'mapping': {k: val for k, val in (v.mapping or {}).items() if k not in ('policy', 'proposed_rules')},
+                 'approved_at': v.approved_at, 'source_id': v.source_id,
                  'created_at': v.created_at} for v in versions]})
     return result
 
