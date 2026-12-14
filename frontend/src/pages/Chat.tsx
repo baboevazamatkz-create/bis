@@ -1,8 +1,8 @@
-import SiteDrawing from "../components/SiteDrawing";
-import RecentFiles from "../components/RecentFiles";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { activeProject, api, download, fetchBlob, openFile, streamChat, type ChatReply, type Citation, type DocRef } from "../api";
 import Icon from "../components/Icon";
+import SiteDrawing from "../components/SiteDrawing";
+import RecentFiles from "../components/RecentFiles";
 import { PTO_SUGGESTIONS } from "../modules/executive/config";
 import { takeAssistantTask } from '../modules/executive/assistantTask';
 import { navigate } from '../modules/navigation';
@@ -367,7 +367,10 @@ export default function Chat({ workspace = "platform" }: { workspace?: "platform
 
   return (
     <div className={`chat ${showHistory ? "history-open" : ""} ${startPage ? "chat-start" : ""}`}>
-      <div className="chat-sessions"><div className="chat-history-heading">ДИАЛОГИ</div>
+      <div className="chat-sessions" onKeyDown={e=>{if(e.key==='Escape' && showHistory){
+        setShowHistory(false);
+        requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>('.chat-recent .section-title button, .chat:not(.chat-start) .chat-history-toggle')?.focus());
+      }}}><div className="chat-history-heading">ДИАЛОГИ</div>
         <button
           className="btn new-chat"
           disabled={busy}
@@ -519,7 +522,10 @@ export default function Chat({ workspace = "platform" }: { workspace?: "platform
           </div></> : <div className="composer-caption"><span className="composer-keyboard">Enter ↵</span></div>}
         </div>
         {startPage && <aside className="chat-recent"><section>
-          <div className="section-title"><h2>Недавние диалоги</h2><button onClick={()=>setShowHistory(!showHistory)}>История <Icon name="clock" size={15}/></button></div>
+          <div className="section-title"><h2>Недавние диалоги</h2><button aria-expanded={showHistory} onClick={()=>{
+            setShowHistory(!showHistory);
+            if (!showHistory) requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>('.chat-sessions .new-chat')?.focus());
+          }}>{showHistory ? 'Скрыть' : 'История'} <Icon name="clock" size={15}/></button></div>
           {sessions.length && !showHistory ? sessions.slice(0, 3).map((s) => <button key={s.id} className="chat-recent-item" onClick={() => void openSession(s.id)}>
             <Icon name="chat" size={17} /><span>{s.title}</span>
           </button>) : <div className="empty-shelf"><Icon name="chat" size={26}/>{showHistory ? "Выберите диалог в истории." : "Здесь появятся диалоги по проекту."}</div>}

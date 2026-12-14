@@ -1,7 +1,7 @@
-import ProjectPrompt from "../../components/ProjectPrompt";
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { activeProject, api, DEMO, download, openFile, setActiveProject, STATUS_LABELS, type DocumentRow } from '../../api';
 import { PageHead } from '../../components';
+import ProjectPrompt from "../../components/ProjectPrompt";
 import AosrForm from '../../pages/AosrForm';
 import { navigate } from '../navigation';
 import TaskComposer from './TaskComposer';
