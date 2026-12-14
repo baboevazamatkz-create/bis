@@ -1,4 +1,6 @@
 """Bounded projection of existing registries for a single authoring request."""
+import uuid
+
 from sqlalchemy import or_, select
 
 from bis.models import (
@@ -19,12 +21,12 @@ from bis.services.source_values import value_record
 
 def linked_values(ctx, scope, request):
     project = scope.object_id
-    if not project or scope.organization_id != ctx.org_id or not has_scope(ctx.user.role, 'documents:read'):
+    if scope.organization_id != ctx.org_id or not has_scope(ctx.user.role, 'documents:read'):
         return [], []
     rows, candidates = [], []
     permitted = select(Document.id).where(document_predicate(scope), Document.status.notin_(INACTIVE),
         or_(Document.source != 'generated', Document.status.in_(['approved', 'signed'])))
-    if has_scope(ctx.user.role, 'registry:read') and (ctx.draft_task or {}).get('kind') not in ('aosr', 'aook'):
+    if project and has_scope(ctx.user.role, 'registry:read') and (ctx.draft_task or {}).get('kind') not in ('aosr', 'aook'):
         contracts = ctx.db.scalars(select(Contract).where(Contract.organization_id == ctx.org_id,
             Contract.object_id == project, Contract.status == 'active',
             current_contract_source(scope))
@@ -53,22 +55,14 @@ def linked_values(ctx, scope, request):
             Document.kind.in_(['incoming_letter', 'letter', 'contract']))
             .order_by(Document.date.desc().nulls_last(), Document.id).limit(6)))
     if ctx.selected_document:
-        import uuid
-
         selected = ctx.db.scalar(permitted.where(Document.id == uuid.UUID(str(ctx.selected_document))))
         if selected:
             candidates.insert(0, selected)
-    links = ctx.db.scalars(select(DocumentLink).where(DocumentLink.organization_id == ctx.org_id,
-        DocumentLink.from_document_id.in_(permitted), DocumentLink.to_document_id.in_(permitted),
-        or_(DocumentLink.from_document_id.in_(candidates), DocumentLink.to_document_id.in_(candidates)))
-        .order_by(DocumentLink.updated_at.desc()).limit(8))
-    for link in links:
-        rows.append(value_record('relation', {'from': str(link.from_document_id), 'to': str(link.to_document_id),
-            'relation': link.relation}, 'document', source_type='document_link', source_id=link.id,
-            source_version=link.updated_at, method='index'))
-        candidates.extend([link.from_document_id, link.to_document_id])
+    relations, paths = document_paths(ctx, scope, candidates)
+    rows.extend(relations)
+    candidates = list(paths)
     key = work_key(request)
-    if key or candidates:
+    if project and (key or candidates):
         facts = current_query(ctx, project).where(or_(ProjectFact.work_key == key if key else False,
             FactSnapshot.document_id.in_(candidates))).order_by(FactSnapshot.created_at.desc(), ProjectFact.id).limit(12)
         pairs = ctx.db.execute(facts).all()
@@ -81,4 +75,53 @@ def linked_values(ctx, scope, request):
                 source_id=snapshot.id, source_version=snapshot.file_sha256 or snapshot.text_sha256,
                 page=fact.page, fragment=(fact.quote or '')[:300], method=snapshot.method,
                 status='conflict' if problems else 'needs_review', conflicts=problems))
-    return rows, list(dict.fromkeys(candidates))[:6]
+    # Give each depth a reading slot, even when there are many direct neighbours.
+    representatives = {}
+    for node, path in paths.items():
+        representatives.setdefault(len(path), node)
+    return rows, list(dict.fromkeys([*representatives.values(), *candidates]))[:6]
+
+
+def document_paths(ctx, scope, seeds):
+    if not seeds or scope.organization_id != ctx.org_id or not has_scope(ctx.user.role, 'documents:read'):
+        return [], {}
+    permitted = select(Document.id).where(document_predicate(scope), Document.status.notin_(INACTIVE),
+        or_(Document.source != 'generated', Document.status.in_(['approved', 'signed'])))
+    allowed = set(ctx.db.scalars(permitted.where(Document.id.in_(seeds))))
+    candidates = [node for node in seeds if node in allowed]
+    rows = []
+    # Breadth first, retaining the shortest path and the original edge direction.
+    paths = {node: [node] for node in candidates}
+    frontier = list(paths)
+    seen = set()
+    for depth in range(1, 5):
+        if not frontier or len(seen) >= 32:
+            break
+        ctx.check_cancelled()
+        links = ctx.db.scalars(select(DocumentLink).where(DocumentLink.organization_id == ctx.org_id,
+            DocumentLink.from_document_id.in_(permitted), DocumentLink.to_document_id.in_(permitted),
+            DocumentLink.id.notin_(seen),
+            or_(DocumentLink.from_document_id.in_(frontier), DocumentLink.to_document_id.in_(frontier)))
+            .order_by(DocumentLink.updated_at.desc(), DocumentLink.id).limit(32 - len(seen)))
+        following = []
+        for link in links:
+            seen.add(link.id)
+            start, end = link.from_document_id, link.to_document_id
+            parent, child = (start, end) if start in frontier else (end, start)
+            path = [*paths[parent], child]
+            if child not in paths:
+                paths[child] = path
+                following.append(child)
+            rows.append(value_record('relation', {'from': str(start), 'to': str(end),
+                'relation': link.relation, 'depth': depth, 'path': list(map(str, path))},
+                'document', source_type='document_link', source_id=link.id,
+                source_version=link.updated_at, method='index'))
+        frontier = following
+    candidates = list(paths)
+    if seen:
+        titles = dict(ctx.db.execute(select(Document.id, Document.title).where(
+            Document.id.in_(candidates), Document.id.in_(permitted))).all())
+        for row in rows:
+            if row['field'] == 'relation':
+                row['value']['titles'] = [titles.get(uuid.UUID(node), 'Недоступно') for node in row['value']['path']]
+    return rows, paths

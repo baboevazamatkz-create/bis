@@ -1,3 +1,4 @@
+import { Claims, RuleReview } from '../../pages/Verification';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { activeProject, api, DEMO, download, openFile, setActiveProject, STATUS_LABELS, type DocumentRow } from '../../api';
 import { PageHead } from '../../components';
@@ -159,6 +160,7 @@ export default function WorkspaceDocuments({ category, canWrite = false, openPro
       {data && !rows.length && <p className="muted">Документов в этом списке пока нет. Подключите папку в «Базах данных» или дайте задание помощнику.</p>}
       <div className="workspace-documents">{rows.map((doc) => <article key={doc.id} className={`workspace-document ${selected?.id === doc.id ? 'selected' : ''}`}>
         <div className="workspace-document-copy"><strong>{doc.title}</strong><p className="small muted">{doc.file_name || doc.number || 'Документ BIS'}</p>
+          {doc.source === 'generated' && <><Claims rows={doc.data?.claim_checks}/><RuleReview id={doc.id} initial={doc.data?.rule_checks}/></>}
           <div className="row"><span className={`badge ${doc.status}`}>{STATUS_LABELS[doc.status] ?? doc.status}</span>
             <span className={`small ${doc.reading_status === 'indexed' ? 'muted' : 'text-bad'}`}>{READ[doc.reading_status]}{doc.chunks ? ` · ${doc.chunks} фрагм.` : ''}</span></div>
           {!!doc.reading.warnings?.length && <p className="small text-bad">{doc.reading.warnings.join('; ')}</p>}

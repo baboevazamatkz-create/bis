@@ -96,9 +96,7 @@ def prepare(ctx, user_text, previous, rows, form_version_id=None):
     if not state:
         return user_text, None
     if state.get('status') in ('created', 'artifact_unavailable') and followup and not continuing_edit:
-        from bis.agents.builtin_tools import _doc_ref
-
-        refs = [_doc_ref(doc) | {'created': True, 'field_evidence': (doc.data or {}).get('field_evidence', [])} for ref in state.get('document_ids', [])
+        refs = [draft_reference(doc) for ref in state.get('document_ids', [])
                 if (doc := verified_document(ctx, ref, state))]
         if refs:
             return user_text, AgentResult(text='Файл черновика доступен ниже: «' + refs[0]['title'] + '».',
@@ -185,9 +183,19 @@ def verified_document(ctx, reference, task):
         return None
 
 
-def finalize(ctx, result, effective_request):
+def draft_reference(doc):
     from bis.agents.builtin_tools import _doc_ref
 
+    data = doc.data or {}
+    return _doc_ref(doc) | {
+        'created': True, 'basis': data.get('authoring', {}).get('basis'),
+        'rule_checks': data.get('rule_checks', []), 'claim_checks': data.get('claim_checks', []),
+        'related_values': data.get('source_discovery', {}).get('values', []),
+        'field_evidence': data.get('field_evidence', []),
+    }
+
+
+def finalize(ctx, result, effective_request):
     if result.provider == 'artifact_ledger' or (result.provider == 'library' and result.model == 'form-validation'):
         return result
 
@@ -196,9 +204,7 @@ def finalize(ctx, result, effective_request):
     for ref in attempted:
         doc = verified_document(ctx, ref, ctx.draft_task)
         if doc is not None:
-            refs.append(_doc_ref(doc) | {'created': True, 'basis': (doc.data or {}).get('authoring', {}).get('basis'),
-                                         'related_values': (doc.data or {}).get('source_discovery', {}).get('values', []),
-                                         'field_evidence': (doc.data or {}).get('field_evidence', [])})
+            refs.append(draft_reference(doc))
     if refs:
         # A read source is not the file just requested by the user.
         result.documents = refs
@@ -224,6 +230,8 @@ def finalize(ctx, result, effective_request):
         if not result.text.strip():
             result.text = 'Черновик создан. Файл доступен ниже.'
         for ref in refs:
+            if any(row['status'] != 'passed' for row in ref['rule_checks']):
+                result.text += '\nПеред утверждением проверьте требования в разделе «Регламенты».'
             if ref['kind'] != 'letter':
                 continue
             labels = {'signer': 'подписант', 'signer_name': 'подписант', 'signer_position': 'должность',

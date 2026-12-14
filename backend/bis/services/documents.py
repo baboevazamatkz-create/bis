@@ -122,6 +122,14 @@ def object_participants(db: Session, org_id: uuid.UUID, object_id: uuid.UUID, on
     }
 
 
+def review_content(db, org_id, object_id, contract_id, kind, data):
+    from bis.services.claim_checks import draft_checks
+    from bis.services.corporate_rules import applicable, evaluate
+
+    rules = applicable(db, org_id, object_id, kind, data.get('subject'))
+    return {**data, 'rule_checks': evaluate(rules, data, contract_id), 'claim_checks': draft_checks(data)}
+
+
 def save_document(
     db: Session,
     storage: Storage,
@@ -153,6 +161,8 @@ def save_document(
     if (discovery and discovery['organization_id'] == str(org_id)
             and discovery['object_id'] == (str(object_id) if object_id else None)):
         data = {**data, 'source_discovery': discovery}
+    if created_by.startswith('agent:') or data.get('authoring'):
+        data = review_content(db, org_id, object_id, contract_id, kind, data)
     key = storage.put(file_bytes, file_name, prefix=f"documents/{org_id}")
     doc = Document(
         organization_id=org_id, kind=kind, title=title, number=number, date=doc_date, status="draft",
@@ -373,6 +383,8 @@ def revise_letter(db: Session, storage: Storage, doc: Document, changes: dict[st
     used = db.info.pop('used_library_form', None)
     if used:
         doc.data = {**doc.data, 'library_form': used}
+    doc.data.pop('reviewed_rules', None)
+    doc.data = review_content(db, doc.organization_id, doc.object_id, doc.contract_id, doc.kind, doc.data)
     audit(db, doc.organization_id, actor_type='user' if actor.startswith('user:') else 'agent', actor=actor,
           action='document.revise', entity_type='document', entity_id=doc.id,
           details={'changed_fields': sorted(changes), 'old_sha256': old_digest})
@@ -380,9 +392,29 @@ def revise_letter(db: Session, storage: Storage, doc: Document, changes: dict[st
     return doc
 
 
+def rule_review(db, doc):
+    import hashlib
+
+    from bis.services.corporate_rules import applicable, evaluate
+    from bis.services.storage import get_storage
+
+    rules = applicable(db, doc.organization_id, doc.object_id, doc.kind, doc.data.get('subject'))
+    checks = evaluate(rules, doc.data, doc.contract_id)
+    digest = hashlib.sha256(get_storage().get(doc.file_key)).hexdigest() if checks else None
+    return {'checks': checks, 'sha256': digest}
+
+
 def approve_document(db: Session, doc: Document, user: User) -> Document:
     if doc.status not in ("draft", "on_approval", "rejected"):
         raise ValueError(f"Документ в статусе «{doc.status}» нельзя утвердить")
+    if doc.source == 'generated':
+        review = rule_review(db, doc)
+        checks = review['checks']
+        failed = [r['quote'] for r in checks if r['status'] == 'failed']
+        if failed:
+            raise ValueError('Нарушены требования регламента — ' + ' / '.join(failed[:5]))
+        if any(r['status'] == 'manual' for r in checks) and review != doc.data.get('reviewed_rules'):
+            raise ValueError('Подтвердите ручную проверку действующих требований регламента')
     blocking = [i for i in doc.issues or [] if i.get("level") == "error"]
     if blocking:
         raise ValueError("Есть ошибки заполнения: " + "; ".join(i["message"] for i in blocking[:5]))

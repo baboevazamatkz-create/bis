@@ -1,3 +1,4 @@
+import { VersionSettings } from '../../pages/VersionSettings';
 import { useEffect, useRef, useState } from 'react';
 import { activeProject, api, type User } from '../../api';
 import { ConfirmButton, PageHead } from '../../components';
@@ -207,13 +208,17 @@ export default function DatabaseHub({ user, openVoiceSetup = false }: { user: Us
               const docx = /\.docx$/i.test(f.path);
               const knownForm = !v.form_kind || ['aosr', 'aook', 'letter'].includes(v.form_kind);
               const canConfigure = canWrite && (c.level !== 'knowledge' || state?.platform_admin);
+              const settings = c.level !== 'knowledge' && <VersionSettings key={v.id} v={v} path={f.path}
+                busy={busy} canWrite={!!canConfigure && c.enabled && f.state === 'ready'} action={action}/>;
               if (v.approved_at) return <div className="row" key={v.id}>
+                {settings}
                 <span className="small muted">Форма подтверждена</span>
                 {docx && knownForm && user.role !== 'viewer' && <button className="btn small" disabled={busy}
                   onClick={() => openApprovedForm(v.id, f.path)}>Заполнить утверждённую форму</button>}
               </div>;
-              if (!canConfigure) return null;
+              if (!canConfigure) return settings;
               return <div className="row" key={v.id}>
+                {settings}
                 {docx && (!v.form_kind || v.form_kind === 'aosr') && <>
                   <button className="btn small" disabled={busy} onClick={() => reviewForm(v.id, f.path, 'aosr', true, true)}>Настроить АОСР по примеру</button>
                   <button className="btn small" disabled={busy} onClick={() => reviewForm(v.id, f.path, 'aosr', true)}>Настроить пустой бланк АОСР</button>

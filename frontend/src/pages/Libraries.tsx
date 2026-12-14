@@ -1,5 +1,6 @@
+import { VersionSettings } from './VersionSettings';
 import { useEffect, useState } from "react";
-import { activeProject, api, fetchBlob, openFile, type User } from "../api";
+import { activeProject, api, fetchBlob, type User } from "../api";
 import { PageHead, useObjects } from "../components";
 
 type Level = "knowledge" | "organization" | "project";
@@ -12,11 +13,6 @@ interface LibraryState { strict: boolean; connections: Connection[]; allowed_roo
 const LEVELS = { knowledge: "База знаний", organization: "База организации", project: "База проекта" };
 const STATUS: Record<string, string> = { pending: "Ожидает чтения", ready: "Прочитано", partial: "Есть ошибки чтения", error: "Ошибка", removed: "Файл удалён из папки" };
 const KINDS = { aosr: "АОСР", aook: "АООК", letter: "Письмо", work_journal: "Журнал работ", id_registry: "Реестр ИД" };
-const CATEGORIES: Record<string, string> = { blank_form: 'Пустой бланк', filled_template: 'Шаблон с полями',
-  letter_example: 'Образец письма', organization_details: 'Реквизиты организации',
-  appointment_order: 'Приказ о назначении', workflow_rule: 'Правило документооборота',
-  contract: 'Договор', project_document: 'Документ проекта', other: 'Другое' };
-
 export default function Libraries({ user }: { user: User }) {
   const objects = useObjects();
   const [state, setState] = useState<LibraryState>();
@@ -30,7 +26,6 @@ export default function Libraries({ user }: { user: User }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const [classificationChoice, setClassificationChoice] = useState<Record<string, string>>({});
   const canWrite = user.role === "admin";
   const load = () => api<LibraryState>("/libraries").then(setState);
   const loadFiles = (id: string) => api<FileRow[]>(`/libraries/${id}/files`).then(setFiles);
@@ -87,35 +82,8 @@ export default function Libraries({ user }: { user: User }) {
     </div>
     {selected && <div className="panel"><h2>Файлы выбранной папки</h2>{!files.length && <p>Файлов пока нет.</p>}{files.map((f) => <div className="note" key={f.id}><strong>{f.path}</strong><p>{STATUS[f.state] ?? f.state}</p>{f.error && <p className="alert error">{f.error}</p>}
       {f.versions.map((v) => <div className="row" key={v.id}><span>Версия {v.revision}{f.active_version_id === v.id ? " · текущая" : " · история"}{v.approved_at ? " · форма подтверждена" : ""}</span>
-        <span className="small">Назначение: {CATEGORIES[v.mapping?.classification?.category ?? 'other'] ?? 'Не определено'}
-          {v.mapping?.classification?.status === 'confirmed' ? ' · подтверждено' : ' · предположение'}</span>
-        {canWrite && f.active_version_id === v.id && f.state === 'ready' && <>
-          <select aria-label={`Назначение ${f.path}`} value={classificationChoice[v.id] ?? v.mapping?.classification?.category ?? 'other'}
-            onChange={(e) => setClassificationChoice({ ...classificationChoice, [v.id]: e.target.value })}>
-            {Object.entries(CATEGORIES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-          </select>
-          <button className="btn small" disabled={busy} onClick={() => void action(() => api(`/libraries/versions/${v.id}/classification`, {
-            method: 'PATCH', json: { category: classificationChoice[v.id] ?? v.mapping?.classification?.category ?? 'other' },
-          }), 'Назначение документа подтверждено')}>Подтвердить назначение</button>
-        </>}
-        <button className="btn small" onClick={() => void openFile(`/libraries/versions/${v.id}/file`, f.path)}>Оригинал</button>
-        {canWrite && v.approved_at && v.form_kind === 'letter' && f.active_version_id === v.id &&
-          state?.connections.find(c => c.id === selected)?.level !== 'knowledge' && <>
-          <label>Применять бланк
-            <select disabled={busy} value={v.mapping?.letter_purpose ?? 'auto'} onChange={event => {
-              const purpose = event.target.value;
-              void action(() => api(`/libraries/versions/${v.id}/letter-purpose`, {
-                method: 'PATCH', json: { purpose },
-              }), 'Назначение сохранено для этой версии бланка');
-            }}>
-              <option value="auto">По названию файла</option>
-              <option value="general">Для обычных писем</option>
-              <option value="claim_reply">Для ответов на претензии</option>
-            </select>
-          </label>
-          <button className="btn small" disabled={busy} onClick={() => void action(() => api('/documents/forms/preference', {
-            method: 'POST', json: { kind: 'letter', version_id: v.id },
-          }), 'Форма письма сохранена как предпочтительная в своей области')}>Предпочитать среди подходящих</button></>}
+        <VersionSettings v={v} path={f.path} action={action} busy={busy}
+          canWrite={canWrite && f.active_version_id === v.id && f.state === 'ready' && state?.connections.find(c => c.id === selected)?.level !== 'knowledge'}/>
         {canWrite && /\.(docx|xlsx|pdf)$/i.test(f.path) && f.state === "ready" && f.active_version_id === v.id && <button className="btn small" disabled={busy} onClick={() => void edit(v)}>Настроить заполнение формы</button>}
         {canWrite && v.source_id && !v.form_kind && <button className="btn small" disabled={busy} onClick={() => void action(() => api(`/knowledge/sources/${v.source_id}`, { method: "PATCH", json: { status: "active" } }), "Статус редакции подтверждён")}>Подтвердить действующую редакцию</button>}
       </div>)}

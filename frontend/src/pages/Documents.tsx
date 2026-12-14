@@ -1,3 +1,4 @@
+import { RuleReview, Claims } from './Verification';
 import { useEffect, useState } from "react";
 import { api, download, upload, STATUS_LABELS, type DocumentRow } from "../api";
 import { Hint } from "../components";
@@ -137,6 +138,7 @@ export default function Documents({ workspace = "platform", collection = "record
                       Скачать
                     </button>
                   )}{" "}
+                  {d.source === 'generated' && <><Claims rows={d.data?.claim_checks}/><RuleReview id={d.id}/></>}
                   {["draft", "rejected"].includes(d.status) && (
                     <button className="btn small primary" onClick={() => act(d, "approve")}>
                       Утвердить

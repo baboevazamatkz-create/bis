@@ -97,6 +97,7 @@ def create_document_draft(ctx: AgentContext, args: DraftArgs):
     doc = documents.save_document(ctx.db, ctx.storage, org_id=ctx.org_id,
         kind=kind if kind in authoring.TYPES else 'administrative', title=f'{args.document_type}: {args.subject}',
         data={'subject': args.subject, 'body': args.paragraphs, 'fields': fields,
+              'signer_name': name, 'signer_position': position, 'date': doc_date.isoformat() if doc_date else None,
               'authoring': {'document_type': args.document_type, 'basis': basis},
               'field_evidence': evidence}, file_bytes=content,
         file_name=f'Черновик_{kind if kind in authoring.TYPES else "документ"}.docx', created_by=f'agent:{ctx.agent_name}',

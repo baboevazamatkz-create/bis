@@ -291,6 +291,56 @@ class RejectIn(BaseModel):
     reason: str
 
 
+class ReviewIn(BaseModel):
+    checks: list[dict]
+    sha256: str
+
+
+@router.get('/{doc_id}/rule-checks')
+def rule_checks(doc_id: uuid.UUID, db: Session = Depends(get_db),
+                user: User = Depends(require('documents:read'))):
+    doc = _owned(db, user, doc_id)
+    if doc.source != 'generated':
+        raise HTTPException(409, 'Проверка доступна только для созданных документов')
+    return docsvc.rule_review(db, doc)
+
+
+@router.post('/{doc_id}/interpret-rules')
+def interpret_rules(doc_id: uuid.UUID, body: ReviewIn, db: Session = Depends(get_db),
+                    user: User = Depends(require('documents:approve'))):
+    from bis.llm.gateway import get_gateway
+    from bis.llm.types import LLMError
+    from bis.services.corporate_rules import interpret
+
+    doc = _owned(db, user, doc_id)
+    if doc.source != 'generated' or body.model_dump() != docsvc.rule_review(db, doc):
+        raise HTTPException(409, 'Повторите проверку текущей редакции')
+    try:
+        return interpret(body.checks, doc.data, get_gateway())
+    except (ValueError, LLMError) as exc:
+        raise HTTPException(422, str(exc) if isinstance(exc, ValueError) else 'Модель недоступна') from exc
+
+
+@router.post('/{doc_id}/review-rules')
+def review_rules(doc_id: uuid.UUID, body: ReviewIn, db: Session = Depends(get_db),
+                 user: User = Depends(require('documents:approve'))):
+    doc = _owned(db, user, doc_id)
+    db.refresh(doc, with_for_update=True)
+    if doc.source != 'generated' or doc.status not in ('draft', 'on_approval', 'rejected'):
+        raise HTTPException(409, 'Документ недоступен для проверки')
+    current = docsvc.rule_review(db, doc)
+    if body.model_dump() != current:
+        raise HTTPException(409, 'Файл или требования изменились. Повторите проверку')
+    if any(item['status'] == 'failed' for item in current['checks']):
+        raise HTTPException(409, 'Сначала устраните нарушения регламента')
+    doc.data = {**doc.data, 'reviewed_rules': current}
+    audit(db, user.organization_id, actor_type='user', actor=str(user.id), action='document.rules_review',
+          entity_type='document', entity_id=doc.id, details={'sha256': current['sha256'],
+          'versions': sorted({item['version_id'] for item in current['checks']})})
+    db.commit()
+    return current
+
+
 @router.post("/{doc_id}/approve", response_model=DocumentOut)
 def approve(doc_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(require("documents:approve"))):
     doc = _owned(db, user, doc_id)

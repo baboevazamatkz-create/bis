@@ -256,6 +256,8 @@ export interface Citation {
 }
 
 export interface DocRef {
+  claim_checks?: import('./pages/Verification').Claim[];
+  rule_checks?: import('./pages/Verification').Check[];
   created?: boolean;
   id: string;
   kind: string;
@@ -269,6 +271,7 @@ export interface DocRef {
 }
 
 export interface ChatReply {
+  claim_checks?: DocRef['claim_checks'];
   session_id: string;
   agent: string;
   agent_title: string;
