@@ -29,6 +29,26 @@ def main():
                 assert page.locator('header').evaluate("el => getComputedStyle(el).minHeight") == '64px'
                 assert page.locator('#build').inner_text() not in ('…', 'неизвестна')
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                geometry = page.locator('#scheme').evaluate("""board => {
+                    const cards = [...board.querySelectorAll('.node-wrap')];
+                    const controls = cards.map(card => {
+                        const bounds = card.getBoundingClientRect();
+                        const plus = card.querySelector('.node-add').getBoundingClientRect();
+                        return [plus.top - bounds.top, bounds.right - plus.right];
+                    });
+                    const leaves = [...board.querySelector('[data-edit="contractor"]')
+                        .closest('li').querySelectorAll('ul > li')];
+                    const stems = leaves.map(leaf => getComputedStyle(leaf, '::after').width);
+                    const rail = leaves.map(leaf => getComputedStyle(leaf, '::before'));
+                    return { controls, stems, endCaps: [rail[0].left, rail.at(-1).right],
+                        width: board.scrollWidth, available: board.clientWidth,
+                        colors: new Set(cards.map(card => getComputedStyle(card.querySelector('.scheme-node')).backgroundColor)).size };
+                }""")
+                assert all(position == [8, 8] for position in geometry['controls']), geometry
+                assert geometry['stems'] == ['2px', '2px'], geometry
+                assert all(float(cap.removesuffix('px')) > 0 for cap in geometry['endCaps']), geometry
+                assert geometry['width'] <= geometry['available'] + 1, geometry
+                assert geometry['colors'] == 5, geometry
                 page.locator('[data-edit="object"]').click()
                 page.get_by_label('Название объекта', exact=True).fill('Учебный объект <тест>')
                 page.get_by_label('Адрес объекта', exact=True).fill('Тестовый адрес')
