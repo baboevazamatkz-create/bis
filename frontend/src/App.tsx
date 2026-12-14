@@ -1,13 +1,18 @@
+import { ProjectDirectory } from "./components/ProjectPrompt";
 import VersionIndicator from "./VersionIndicator";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { api, DEMO, setToken, setOrganizationScope, activeProject, setActiveProject, type User } from "./api";
 import { previewFor } from "./demo/mock";
 import Icon from "./components/Icon";
 import ExecutiveWorkspace from "./modules/executive/ExecutiveWorkspace";
-import { ID_NAV, navigate, parseRoute } from "./modules/navigation";
+import QuickFind from "./components/QuickFind";
+import { ID_NAV, currentSection, routeIcon, navigate, parseRoute } from "./modules/navigation";
 
 export default function App() {
   const [mobile, setMobile] = useState(() => matchMedia("(max-width: 960px)").matches);
+  const [compact, setCompact] = useState(() => {
+    try { return localStorage.getItem("bis:compact") === "true"; } catch { return false; }
+  });
   const [menuOpen, setMenuOpen] = useState(false);
   const [theme, setTheme] = useState(() => { try { return localStorage.getItem("bis:theme") ?? "light"; } catch { return "light"; } });
   const nav = useRef<HTMLElement>(null);
@@ -87,9 +92,9 @@ export default function App() {
   if (!user) return <div className="login"><h1>BIS</h1><p>Не удалось открыть рабочее пространство.</p><p className="muted">{startError || "Перезапустите локальный BIS-Pilot."}</p><button className="btn primary" onClick={() => window.location.reload()}>Повторить подключение</button></div>;
   setOrganizationScope(user.organization_id);
   const groups = ID_NAV;
-  const section = route.page.split("/")[0];
+  const section = currentSection(route.page);
   return (
-    <div className={`layout workspace-${route.workspace}`}>
+    <div className={`layout workspace-${route.workspace}${compact && !mobile ? " compact" : ""}`}>
       <a className="skip-link" href="#main-content" onClick={(e) => { e.preventDefault(); document.getElementById("main-content")?.focus(); }}>Перейти к содержимому</a>
       {mobile && menuOpen && <button className="nav-backdrop" aria-label="Закрыть навигацию" onClick={() => { setMenuOpen(false); menuButton.current?.focus(); }} />}
       <nav ref={nav} id="app-navigation" className={`sidebar ${menuOpen ? "is-open" : ""}`} hidden={mobile && !menuOpen}
@@ -101,13 +106,17 @@ export default function App() {
           if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last?.focus(); }
           else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
         }}>
-        <div className="brand"><a href={`#/${route.workspace}/overview`} aria-label="BIS — рабочий стол"><span className="brand-symbol"><Icon name="project" size={19} /></span><span className="brand-mark">BIS</span></a>
+        <div className="brand"><a href={`#/${route.workspace}/overview`} aria-label="BIS — рабочий стол"><span className="brand-symbol"><svg width="28" height="28" viewBox="0 0 28 28" fill="currentColor" aria-hidden="true"><path d="M2 9 14 2l12 7-5 3-7-4-7 4zm0 3 5 3v8l-5-3zm7 4 5 3 12-7v6l-12 7-5-3z"/></svg></span><span className="brand-mark">BIS</span></a>
           {mobile && <button className="icon-button" aria-label="Закрыть меню" onClick={() => { setMenuOpen(false); menuButton.current?.focus(); }}><Icon name="close" /></button>}</div>
-        <div className="nav-scroll">{groups.map((group, i) => {
-          const secondary = route.workspace === "id" && i === 3;
-          const links = group.items.map(([id, title]) => <a key={id} href={`#/${route.workspace}/${id}`} onClick={() => { setMenuOpen(false); if (mobile) requestAnimationFrame(() => document.getElementById("main-content")?.focus()); }} className={`nav-item ${section === id ? "active" : ""}`} aria-current={section === id ? "page" : undefined}><Icon name={id} /><span>{id === "overview" ? "Обзор" : title}</span>{section === id && <span className="nav-active-dot" />}</a>);
-          return secondary ? <details key={i} className="nav-block nav-reference" open={group.items.some(([id]) => id === route.page) || undefined}><summary><Icon name="registry" />Справочники<Icon name="chevron" size={14} /></summary>{links}</details> :
-            <div className={`nav-block ${!group.title ? "nav-bottom" : ""}`} key={i}>{links}</div>;
+        <div className="nav-scroll">{groups.map((group) => {
+          return <div className="nav-block" key={group.title}>
+            <div className="nav-group">{group.title}</div>
+            {group.items.map(([id, title]) => <a key={id} href={`#/id/${id}`} title={title} aria-label={id.startsWith("documents/") ? title + " · раздел" : title}
+              onClick={() => { setMenuOpen(false); if (mobile) requestAnimationFrame(() => document.getElementById("main-content")?.focus()); }}
+              className={`nav-item ${section === id ? "active" : ""}`} aria-current={section === id ? "page" : undefined}>
+              <Icon name={routeIcon(id)} /><span>{id === 'documents' ? 'По участкам' : id === 'documents/schemes' ? 'Схемы' : title}</span>
+            </a>)}
+          </div>;
         })}</div>
         <div className="sidebar-footer"><div className="user-avatar">{user.full_name.split(" ").slice(0, 2).map((s) => s[0]).join("")}</div><div className="user-info"><span className="user-name">{user.full_name}</span><small>{orgName || "Текущая организация"}</small></div>
 </div>
@@ -115,13 +124,17 @@ export default function App() {
       <main className="main">
         <header className="app-header">
           <div className="header-location">{mobile && <button ref={menuButton} className="icon-button" aria-label="Открыть меню" aria-expanded={menuOpen} aria-controls="app-navigation" onClick={() => setMenuOpen(true)}><Icon name="menu" size={22} /></button>}
+            {!mobile && <button className="icon-button" title="Свернуть или развернуть меню" aria-label="Компактное меню" aria-pressed={compact}
+              onClick={() => {setCompact(!compact); try { localStorage.setItem("bis:compact", String(!compact)); } catch { /* optional */ }}}><Icon name="rail"/></button>}
             <div className="project-switcher"><Icon name="project" size={17} /><label className="sr-only" htmlFor="active-project">Активный проект</label>
             <select id="active-project" value={project} onChange={(e) => setActiveProject(e.target.value)} title={objects.find((o) => o.id === project)?.name ?? "Выбрать проект"}>
               <option value="">Без проекта</option>{objects.map((o) => <option key={o.id} value={o.id}>{o.code ? o.code + " · " : ""}{o.name}</option>)}
-            </select><Icon name="down" size={13} /></div></div>
-          <div className="header-tools">
+            </select><Icon name="down" size={13} /></div>
             {project && <button className="icon-button" aria-label="Сбросить выбор проекта" title="Сбросить выбор проекта" onClick={() => setActiveProject("")}><Icon name="close" size={17} /></button>}
             {user.role !== "viewer" && <button className="icon-button" aria-label="Добавить проект" title="Добавить проект" onClick={() => navigate("id", "project/new")}><Icon name="plus" size={18} /></button>}
+          </div>
+          <div className="header-tools">
+            <QuickFind key={project} projects={objects} canWrite={user.role !== "viewer"} />
             <button className="icon-button theme-toggle" aria-label={theme === "dark" ? "Светлая тема" : "Тёмная тема"} title={theme === "dark" ? "Светлая тема" : "Тёмная тема"} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}><Icon name={theme === "dark" ? "sun" : "moon"} size={18} /></button>
           </div>
         </header>
@@ -129,7 +142,9 @@ export default function App() {
         {DEMO && <div className="demo-banner">Демо-версия: данные вымышленные</div>}
         <Suspense fallback={<p className="muted">Загрузка рабочего пространства…</p>}>
           {projectError && <div className="alert error" role="alert">Не удалось получить проекты: {projectError} <button className="btn" onClick={() => void loadObjects()}>Повторить загрузку проектов</button></div>}
+          <ProjectDirectory.Provider value={{projects:objects,canWrite:user.role!=="viewer"}}>
           <ExecutiveWorkspace key={`id:${user.organization_id}:${project}`} page={route.page} user={user} />
+          </ProjectDirectory.Provider>
         </Suspense>
         </div>
         <VersionIndicator />

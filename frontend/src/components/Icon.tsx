@@ -1,5 +1,9 @@
 import type { CSSProperties } from "react";
 const paths: Record<string, string[]> = {
+  search: ["M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6"],
+  rail: ["M3 4h18v16H3zM9 4v16"],
+  clock: ["M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2"],
+  mail: ["M3 5h18v14H3zM3 6l9 7 9-7"],
   facts: ["M5 4h14v16H5z", "M8 8h8M8 12h5M8 16h3"],
   overview: ["M3 3h7v7H3z", "M14 3h7v7h-7z", "M3 14h7v7H3z", "M14 14h7v7h-7z"],
   pipeline: ["M12 3v12", "m7 10 5 5 5-5", "M4 15v5h16v-5"],

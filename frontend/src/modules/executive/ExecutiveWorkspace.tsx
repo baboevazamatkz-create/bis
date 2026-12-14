@@ -1,9 +1,10 @@
+import { lazy } from "react";
 import type { User } from "../../api";
 import Chat from "../../pages/Chat";
-import WorkspaceDocuments from "./WorkspaceDocuments";
-import DatabaseHub from "./DatabaseHub";
-import ExecutiveSettings from "./ExecutiveSettings";
-import ExecutiveDocuments from "./ExecutiveDocuments";
+const WorkspaceDocuments = lazy(() => import("./WorkspaceDocuments"));
+const DatabaseHub = lazy(() => import("./DatabaseHub"));
+const ExecutiveSettings = lazy(() => import("./ExecutiveSettings"));
+const ExecutiveDocuments = lazy(() => import("./ExecutiveDocuments"));
 
 export default function ExecutiveWorkspace({ page, user }: { page: string; user: User }) {
   if (page === "libraries" || page === "libraries/voice") return <DatabaseHub user={user} openVoiceSetup={page === "libraries/voice"} />;
