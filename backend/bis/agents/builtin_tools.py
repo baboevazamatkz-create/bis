@@ -362,7 +362,7 @@ class ObjectArgs(BaseModel):
 @tool("get_object_participants", "Участники объекта для исполнительной документации: застройщик, проектировщик, "
       "генподрядчик и представители по приказам (с номерами НРС).", scopes=("registry:read",))
 def get_object_participants(ctx: AgentContext, args: ObjectArgs) -> dict:
-    p = docsvc.object_participants(ctx.db, ctx.org_id, object_ref(ctx, args.object_id))
+    p = docsvc.object_participants(ctx.db, ctx.org_id, object_ref(ctx, args.object_id), for_act=True)
     reps = {role: rep.format(REPRESENTATIVE_ROLES[role]["nrs"]) for role, rep in p["representatives"].items()}
     missing = [m["title"] for r, m in REPRESENTATIVE_ROLES.items() if m["required"] and r not in p["representatives"]]
     return {
@@ -386,7 +386,7 @@ def get_project_structure(ctx: AgentContext, args: StructureArgs) -> dict:
     from bis.services.project_participants import registered_parties, registered_people
 
     project = ctx.db.get(ConstructionObject, object_ref(ctx, args.object_id))
-    participants = docsvc.object_participants(ctx.db, ctx.org_id, project.id, args.on_date)
+    participants = docsvc.object_participants(ctx.db, ctx.org_id, project.id, args.on_date, for_act=True)
     parties = registered_parties(ctx.db, project)
     return {
         "project": {"id": str(project.id), "name": project.name, "code": project.code, "address": project.address},
@@ -470,7 +470,7 @@ class AOSRArgs(BaseModel):
       "по приказам. Возвращает ссылку на документ и замечания проверки.", scopes=("documents:write",))
 def create_aosr_draft(ctx: AgentContext, args: AOSRArgs) -> dict:
     object_id = object_ref(ctx, args.object_id)
-    p = docsvc.object_participants(ctx.db, ctx.org_id, object_id, args.act_date, performer_id=args.performer_id)
+    p = docsvc.object_participants(ctx.db, ctx.org_id, object_id, args.act_date, performer_id=args.performer_id, for_act=True)
     if p["developer"] is None:
         raise ValueError("У объекта не указан застройщик/технический заказчик — заполните карточку объекта")
     data = AOSRData(
@@ -484,7 +484,7 @@ def create_aosr_draft(ctx: AgentContext, args: AOSRArgs) -> dict:
                              object_id=object_id)
     from bis.services.source_values import aosr_evidence
 
-    doc.data = {**doc.data, 'field_evidence': aosr_evidence(p['object'], data,
+    doc.data = {**doc.data, 'field_evidence': aosr_evidence(p['object'], data, participants=p,
                  form=(doc.data or {}).get('library_form'))}
     ref = _doc_ref(doc)
     ctx.documents.append(ref)
@@ -510,8 +510,9 @@ class LetterArgs(BaseModel):
 
 @tool("create_letter_draft", "Создать черновик исходящего письма на бланке организации.", scopes=("documents:write",))
 def create_letter_draft(ctx: AgentContext, args: LetterArgs) -> dict:
+    from bis.agents.contract_answers import contract_number
     from bis.services.library_access import SourceContext
-    from bis.services.project_participants import current_contract_source, recipient
+    from bis.services.project_participants import appointment_current, current_contract_source, recipient
 
     org = ctx.db.get(Organization, ctx.org_id)
     project_ref = args.object_id or ctx.focus.get("object")
@@ -534,8 +535,19 @@ def create_letter_draft(ctx: AgentContext, args: LetterArgs) -> dict:
         raise ValueError('Оригинал договора отозван или недоступен в проекте')
     addressee = args.addressee
     request = (ctx.draft_task or {}).get('request', '')
-    customer_request = bool(re.search(r'заказчик\w*', request, re.I))
-    role = 'developer' if customer_request else args.recipient_role
+    number = contract_number(request)
+    if number:
+        if not project:
+            raise ValueError('Для проверки указанного договора выберите проект.')
+        candidates = ctx.db.scalars(select(Contract).where(Contract.organization_id == ctx.org_id,
+            Contract.object_id == project.id, Contract.status == 'active', current_contract_source(current_scope),
+            Contract.number.ilike(number.replace('_', r'\_'))).limit(2)).all()
+        if len(candidates) != 1 or (contract and contract.id != candidates[0].id):
+            raise ValueError('Проверьте договор № ' + number + '. Однозначная действующая карточка не найдена.')
+        contract = candidates[0]
+    customer_request = bool(re.search(r'заказчик\w*|застройщик\w*', request, re.I))
+    technical = bool(re.search(r'техническ\w*\s+заказчик', request, re.I))
+    role = ('technical_customer' if technical else 'developer') if customer_request else args.recipient_role
     if customer_request:
         args = args.model_copy(update={'recipient_id': None})
         addressee = None
@@ -553,7 +565,7 @@ def create_letter_draft(ctx: AgentContext, args: LetterArgs) -> dict:
         from bis.services.project_participants import registered_parties
 
         options = [p['name'] for p in registered_parties(ctx.db, project)
-                   if p['role'] == 'developer' and p['counterparty_id']]
+                   if p['role'] == role and p['counterparty_id']]
         if len(options) > 1:
             raise ValueError('Уточните заказчика в структуре проекта — ' + ', '.join(options))
     if project and used_card and not contract and card.get('counterparty_id'):
@@ -573,15 +585,29 @@ def create_letter_draft(ctx: AgentContext, args: LetterArgs) -> dict:
             Appointment.role.in_(['signer', 'organization_signer']))).all()
         active = [item for item in appointments if item.person and item.person.counterparty_id is None
                   and item.person.organization_id == ctx.org_id and item.order_number
-                  and (not item.order_date or item.order_date <= date.today())
-                  and (not item.valid_from or item.valid_from <= date.today())
-                  and (not item.valid_to or item.valid_to >= date.today())]
+                  and appointment_current(item, date.today())]
         if len(active) == 1:
             authority = active[0]
         elif len(active) > 1:
             authority_conflicts = [f'{item.person.full_name} — приказ № {item.order_number}' for item in active]
         if appointments:
             args = args.model_copy(update={'signer_position': None, 'signer_name': None})
+    if ctx.allowed_writes is not None and not authority:
+        args = args.model_copy(update={'signer_position': None, 'signer_name': None})
+    schedule_change = bool(re.search(r'(?:перенос|изменени|продл[её]н)\w*\s+срок', request, re.I))
+    local = bool(ctx.db.info.get('local_letter'))
+    if local:
+        context = f'по объекту «{project.name}»' if project else '[уточнить объект]'
+        if contract:
+            context += f' в рамках договора № {contract.number}'
+        body = [f'Просим рассмотреть вопрос {args.subject[0].lower() + args.subject[1:]} {context}.']
+        if schedule_change:
+            body.extend(['Основание для пересмотра срока — [указать обстоятельства и подтверждающий документ].',
+                         'Предлагаемая дата завершения работ — [заполнить после согласования].'])
+        else:
+            body.append('[Указать обстоятельства, основание и предлагаемое решение.]')
+        body.append('Просим сообщить о принятом решении.')
+        args = args.model_copy(update={'body': body})
     data = LetterData(
         sender=docsvc.party_from_org(org), in_reply_to=args.in_reply_to, addressee=addressee or ['[Адресат: уточнить по договору]'],
         subject=args.subject, greeting=args.greeting, body=args.body, attachments=args.attachments,
@@ -612,6 +638,20 @@ def create_letter_draft(ctx: AgentContext, args: LetterArgs) -> dict:
         signer_from_model=bool(args.signer_name or args.signer_position),
         signer_authority=authority, signer_conflicts=authority_conflicts,
         form=(doc.data or {}).get('library_form'), basis=(doc.data or {}).get('authoring', {}).get('basis'))}
+    if local:
+        for row in doc.data['field_evidence']:
+            if row['field'] in ('body', 'subject'):
+                row['method'] = 'application'
+    if schedule_change:
+        from bis.services.source_values import value_record
+
+        deadline = contract.end_date.isoformat() if contract and contract.end_date else None
+        schedule = [value_record('contract_end', deadline, 'contract', source_type='contract_card' if contract else 'unresolved',
+                                 source_id=contract.id if contract else None, source_version=contract.updated_at if contract else None,
+                                 status='needs_review' if deadline else 'missing', method='card')]
+        for field in ('change_basis', 'new_deadline'):
+            schedule.append(value_record(field, None, 'document', source_type='unresolved', status='missing'))
+        doc.data = {**doc.data, 'field_evidence': [*doc.data['field_evidence'], *schedule]}
     if contract_choices:
         from bis.services.source_values import value_record
 
@@ -647,6 +687,8 @@ def revise_letter_draft(ctx: AgentContext, args: ReviseLetterArgs) -> dict:
                                      uuid.UUID(ctx.selected_document) if ctx.selected_document else None)
     if identifier is None:
         raise ValueError('Нет текущего черновика письма для изменения')
+    if saved and str(identifier) not in saved:
+        raise ValueError('Изменять можно только текущий черновик')
     doc = ctx.db.get(Document, identifier)
     if doc is None or doc.organization_id != ctx.org_id:
         raise LookupError('Черновик не найден')

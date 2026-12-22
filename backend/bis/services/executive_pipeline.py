@@ -337,7 +337,9 @@ def create_run(ctx, body: RunInput):
 
 def read_source(ctx, doc):
     """Recover OCR/vision for a saved but unread source, then persist the recovered index."""
-    if not doc.file_key:
+    from bis.services.document_text import index_withdrawn
+
+    if not doc.file_key or index_withdrawn(ctx.db, doc):
         return ""
     from bis.rag.ingest import ingest_pages
     from bis.services.archive import _pages
@@ -469,7 +471,8 @@ def process_run(ctx, event, progress=None):
     if docs:
         rows = ctx.db.execute(select(KnowledgeSource.document_id, KnowledgeChunk.content, KnowledgeChunk.page).join(
             KnowledgeChunk, KnowledgeChunk.source_id == KnowledgeSource.id).where(
-            KnowledgeSource.organization_id == ctx.org_id, KnowledgeSource.document_id.in_([d.id for d in docs]))
+            KnowledgeSource.organization_id == ctx.org_id, KnowledgeSource.status == 'active',
+            KnowledgeSource.document_id.in_([d.id for d in docs]))
             .order_by(KnowledgeSource.created_at, KnowledgeSource.id, KnowledgeChunk.ord)).all()
         page_texts = defaultdict(list)
         for doc_id, content, page in rows:
@@ -837,7 +840,7 @@ def process_run(ctx, event, progress=None):
                 LibraryVersion.id.in_(active_versions(source_scope)), LibraryVersion.form_kind == act_kind,
                 LibraryVersion.approved_at.is_not(None))).all()
             gap(gaps, "form_version_id", str(exc), [{"id": str(v.id), "title": name + " / " + path + " / версия " + str(v.revision)} for v, name, path in choices_forms])
-    participants = docsvc.object_participants(ctx.db, ctx.org_id, obj.id, dt.date.fromisoformat(plan["act_date"]))
+    participants = docsvc.object_participants(ctx.db, ctx.org_id, obj.id, dt.date.fromisoformat(plan["act_date"]), for_act=True)
     doc = None
     if participants["developer"] is None:
         gap(gaps, "developer", "У объекта не указан застройщик/технический заказчик. Заполните участника объекта.")
@@ -914,7 +917,8 @@ def _save_draft(ctx, event, obj, participants, plan, gaps, attachments, evidence
         data.number = doc.number
         content = docsvc.render_with_org_template(ctx.db, ctx.storage, ctx.org_id, kind, data) or (render_aook(data) if kind == "aook" else render_aosr(data))
         doc.file_key = ctx.storage.put(content, doc.file_name, prefix=f"documents/{ctx.org_id}")
-        doc.data, doc.date, doc.status = data.model_dump(mode="json"), data.date, "draft"
+        doc.data = {**data.model_dump(mode="json"), 'artifact': docsvc.artifact_metadata(kind, content)}
+        doc.date, doc.status = data.date, "draft"
         used_form = ctx.db.info.pop("used_library_form", None)
         if used_form:
             from pathlib import Path
@@ -964,7 +968,7 @@ def bundle(ctx, event):
             if doc is None or not doc.file_key:
                 raise ValueError("Один из документов комплекта недоступен. Повторите проверку.")
             name = re.sub(r"[^\w.() -]", "_", doc.file_name or doc.title)[:150]
-            content = ctx.storage.get(doc.file_key)
+            content = docsvc.checked_bytes(ctx.storage, doc)
             total += len(content)
             if total > 64 * 1024 * 1024:
                 raise ValueError("Комплект больше 64 МБ. Скачайте документы отдельно.")

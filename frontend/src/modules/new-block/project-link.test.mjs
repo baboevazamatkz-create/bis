@@ -70,3 +70,16 @@ test('Old contacts and saved act links migrate without losing text or manual edi
   const explicitEmpty = validateProject([{ id: 'object', parent: null, role: 'Объект' }, { id: 'client', parent: 'object', role: 'Заказчик', contact: 'Старое значение', representativeName: '', representativePosition: 'Директор' }]);
   assert.equal(explicitEmpty[1].representativeName, ''); assert.equal(explicitEmpty[1].contact, '');
 });
+test('Technical customer and developer have different details and representatives', () => {
+  const slots = ['technical_customer', 'customer', 'representative_customer', 'representative_technical_customer']
+    .map(semantic => ({ id: semantic, semantic }));
+  const rows = blocks();
+  const empty = applyProject(slots, {}, {}, rows);
+  assert.equal(empty.values.technical_customer, undefined);
+  rows.push({ id: 'tc', parent: 'object', role: 'Технический заказчик', name: 'Техзаказчик', representativeName: 'Петров' });
+  const result = applyProject(slots, {}, {}, rows);
+  assert.equal(result.values.customer, 'Заказчик А');
+  assert.equal(result.values.technical_customer, 'Техзаказчик');
+  assert.equal(result.values.representative_customer, 'Иванов');
+  assert.equal(result.values.representative_technical_customer, 'Петров');
+});

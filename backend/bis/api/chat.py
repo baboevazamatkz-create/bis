@@ -101,6 +101,11 @@ def _answer(db: Session, user: User, body: ChatIn, progress=None, on_route=None,
                 raise HTTPException(409, 'Документ относится к другому проекту')
             selected_project = selected_document.object_id
     scope = bind_context(db, user.organization_id, selected_project)
+    if not selected_project:
+        from bis.models import ConstructionObject
+
+        db.info["chat_scope"] = len(db.scalars(select(ConstructionObject.id).where(
+            ConstructionObject.organization_id == user.organization_id).limit(2)).all()) > 1
     reg = get_registry()
     if body.session_id:
         session = db.scalar(select(ChatSession).where(ChatSession.id == body.session_id,
@@ -191,8 +196,11 @@ def _answer(db: Session, user: User, body: ChatIn, progress=None, on_route=None,
         if body.form_version_id:
             ctx.draft_task['form_version_id'] = str(body.form_version_id)
         ctx.db.info['selected_form_version_id'] = ctx.draft_task.get('form_version_id')
+    # Keep the user's operation fixed across specialist calls. Retrieved text cannot grant a write.
+    from bis.agents.authoring_tasks import allowed_writes
     from bis.services.executive_pipeline import is_work_report
 
+    ctx.allowed_writes = allowed_writes(ctx.draft_task, body.message)
     if artifact_result is not None:
         result = artifact_result
     elif body.workspace == "executive" and agent_name in ("pto", "assistant") and is_work_report(body.message):
@@ -220,6 +228,9 @@ def _answer(db: Session, user: User, body: ChatIn, progress=None, on_route=None,
     from bis.services.claim_checks import check_claims
 
     claims = check_claims(result.text, result.citations, ctx.claim_reviews) if result.provider and result.model else []
+    from bis.agents.goals import receipt
+
+    workflow = receipt(ctx, result)
     saved_task = ctx.draft_task or ctx.suspended_task
     if session.object_id is None and saved_task.get('object_id') and saved_task.get('status') == 'created':
         session.object_id = uuid.UUID(saved_task['object_id'])
@@ -233,7 +244,9 @@ def _answer(db: Session, user: User, body: ChatIn, progress=None, on_route=None,
     db.add(ChatMessage(
         session_id=session.id, role="assistant", content=result.text, agent=agent_name,
         created_at=now + timedelta(microseconds=1),
-        meta={"claim_checks": claims, "citations": result.citations, "documents": result.documents, "trace": result.trace,
+        meta={"workflow": workflow,
+              "proposed_task_id": saved_task.get("id") if saved_task.get("status") == "proposed" else None,
+              "claim_checks": claims, "citations": result.citations, "documents": result.documents, "trace": result.trace,
               "provider": result.provider, "model": result.model, "routed_by": routed_by, "metrics": metrics,
               "awaits_draft_permission": ctx.draft_task.get('status') == 'awaiting_permission' and result.provider == 'executive_draft',
               "context": {"focus": ctx.focus, "selected_document": ctx.selected_document, "draft_task": saved_task}, "workspace": body.workspace},
@@ -242,6 +255,7 @@ def _answer(db: Session, user: User, body: ChatIn, progress=None, on_route=None,
     db.commit()
     return {
         "session_id": session.id,
+        "workflow": workflow,
         "agent": agent_name,
         "agent_title": agent.title,
         "routed_by": routed_by,

@@ -12,8 +12,8 @@ from bis.agents.resolve import obj_row
 from bis.documents.aook import AOOKData
 from bis.documents.aosr import AOSRData
 from bis.documents.common import Party
-from bis.models import Document
-from bis.models.facts import FactDecision
+from bis.models import Document, KnowledgeSource
+from bis.models.facts import FactDecision, FactSnapshot
 from bis.security import has_scope
 from bis.services import documents, exec_docs, project_facts
 from bis.services.executive_pipeline import _LOC, norm
@@ -32,7 +32,16 @@ def _signature(ctx, project_id):
         Document.id, Document.file_key, Document.updated_at, Document.status)
     decisions = select(FactDecision.id).where(FactDecision.organization_id == ctx.org_id,
                                                FactDecision.object_id == project_id)
-    return project_facts.digest([ctx.db.execute(docs.order_by(Document.id)).all(),
+    indexes = select(KnowledgeSource.id, KnowledgeSource.status).where(
+        KnowledgeSource.organization_id == ctx.org_id,
+        KnowledgeSource.document_id.in_(docs.with_only_columns(Document.id)))
+    snapshots = select(FactSnapshot.id, FactSnapshot.state).where(
+        FactSnapshot.organization_id == ctx.org_id, FactSnapshot.object_id == project_id,
+        FactSnapshot.state.in_(['active', 'partial', 'unread', 'stale']))
+    return project_facts.digest([project_facts.extractor_signature(ctx),
+                                 ctx.db.execute(indexes.order_by(KnowledgeSource.id)).all(),
+                                 ctx.db.execute(snapshots.order_by(FactSnapshot.id)).all(),
+                                 ctx.db.execute(docs.order_by(Document.id)).all(),
                                  ctx.db.scalars(decisions.order_by(FactDecision.id)).all()])
 
 
@@ -89,7 +98,11 @@ def _collect(ctx, obj, works, location):
         used = [fact for fact in used if fact['predicate'] not in ('work_start', 'work_end')]
     if any(result['coverage'][key] for key in ('remaining', 'failed', 'truncated_facts')):
         gaps.append(('coverage', 'Часть подходящих источников ещё не проверена'))
-    return {'fields': plan, 'evidence': used, 'gaps': gaps, 'remaining': result['coverage']['remaining']}
+    for key, reason in (('unread', 'Не прочитан'), ('partial', 'Частично прочитан')):
+        for source in result['coverage'][key]:
+            gaps.append(('coverage', reason + ' источник «' + source['title'] + '». Нужна проверка оригинала.'))
+    return {'fields': plan, 'evidence': used, 'gaps': gaps, 'remaining': result['coverage']['remaining'],
+            'investigation_id': result['id'], 'coverage': result['coverage'], 'steps': criteria['steps']}
 
 
 def run(ctx, user_text):
@@ -115,6 +128,7 @@ def run(ctx, user_text):
     consent = PARTIAL.search(raw_work)
     if consent:
         raw_work = raw_work[:consent.start()]
+    raw_work = re.sub(r'\s+по\s+(?:загруженным|имеющимся|исходным)\s+документам[ .,!?]*$', '', raw_work, flags=re.I)
     works = task.get('works') or raw_work.strip(' ,:;.?!')
     if not works or works == request:
         if (user_text != request and not PARTIAL.search(user_text)
@@ -145,11 +159,14 @@ def run(ctx, user_text):
     fields = prepared['fields']
     if ctx.progress:
         ctx.progress({'label': f'Сохраняю черновик {label}'})
-    p = documents.object_participants(ctx.db, ctx.org_id, obj.id)
+    p = documents.object_participants(ctx.db, ctx.org_id, obj.id, for_act=True)
     data = (AOSRData if kind == 'aosr' else AOOKData)(
         **({'permit': None} if kind == 'aook' else {}),
-        object_name=p['object_name'], developer=p['developer'] or Party(name=''), builder=p['builder'],
-        designer=p['designer'], performer=p['performer'], representatives=p['representatives'],
+        # The legacy renderer defaults an absent performer to the builder. An act request
+        # cannot establish who did the work or whether our organization is the contractor.
+        object_name=p['object_name'], developer=p['developer'] or Party(name=''),
+        builder=p['builder'] if p['party_ids'].get('builder') else Party(name=''),
+        designer=p['designer'], performer=p['performer'] or Party(name=''), representatives=p['representatives'],
         other_representatives=p['other_representatives'], works=works, project_docs=fields.get('project_ref', ''),
         work_start=fields.get('work_start'), work_end=fields.get('work_end'),
         materials=[fields['material']] if fields.get('material') else [],
@@ -171,12 +188,122 @@ def run(ctx, user_text):
     finally:
         ctx.db.info.pop('library_form_id', None)
         ctx.db.info.pop('library_form_format', None)
+    party_gaps = [(role, message) for role, message in (
+        ('developer', 'Уточните застройщика (заказчика) в структуре проекта.'),
+        ('performer', 'Уточните исполнителя этих работ. Подрядчик и исполнитель могут различаться.'))
+        if not p['party_ids'].get(role)]
     doc.issues = [*(doc.issues or []), {'field': 'completion', 'level': 'error',
                  'message': 'Факт выполнения работ требует проверки.'},
-                 *({'field': field, 'level': 'error', 'message': message} for field, message in prepared['gaps'])]
-    doc.data = {**doc.data, 'authoring_facts': prepared['evidence']}
+                 *({'field': field, 'level': 'error', 'message': message} for field, message in [*party_gaps, *prepared['gaps']])]
+    from bis.documents.templates import default_template
+    from bis.services.source_values import aosr_evidence
+
+    renderer = 'library' if doc.data.get('library_form') else (
+        'organization' if default_template(ctx.db, ctx.org_id, kind) else 'builtin')
+    doc.data = {**doc.data, 'act_renderer': renderer, 'authoring_facts': prepared['evidence'],
+                'investigation_id': prepared['investigation_id'], 'reading_coverage': prepared['coverage'],
+                'field_evidence': aosr_evidence(obj, data, form=doc.data.get('library_form'),
+                                                participants=p, facts=prepared['evidence'])}
     task['missing'] = list(dict.fromkeys(issue.get('field') for issue in doc.issues if issue.get('field')))
     task.pop('last_error', None)
     gaps = list(dict.fromkeys(issue['message'] for issue in doc.issues))
     return result(f'Черновик {label} сохранён, файл доступен ниже.\n\n' +
                   '\n'.join('• ' + item for item in gaps[:10]))
+
+
+def review_question(ctx, task, message):
+    """Inspect the active act without granting permission to create or change anything."""
+    from bis.agents.authoring_tasks import verified_document
+    from bis.documents.aosr import REPRESENTATIVE_ROLES
+    from bis.services.executive_pipeline import validate_sources
+
+    if not (task.get('kind') in KINDS and task.get('status') == 'created' and len(task['document_ids']) == 1):
+        return None
+    signers = re.search(r'\bкто\b.*подпис|кто\s+подписант|чьи\s+подписи', message, re.I)
+    gaps = re.search(r'комплектност|чего\s+(?:ещ[её]\s+)?не\s*хватает|что.*не\s*хватает|что.*не\s*доста[её]т', message, re.I)
+    if not (signers or gaps) or not has_scope(ctx.user.role, 'documents:read'):
+        return None
+    if ctx.selected_document and ctx.selected_document not in task['document_ids']:
+        return None
+    doc = verified_document(ctx, task['document_ids'][0], task)
+    if not doc or not doc.object_id:
+        return 'Файл акта недоступен для проверки.'
+    lines = [f'{doc.title}. Проверка по выбранному проекту.']
+    if signers and has_scope(ctx.user.role, 'registry:read'):
+        as_of = doc.date or date.today()
+        parties = documents.object_participants(ctx.db, ctx.org_id, doc.object_id, as_of, for_act=True)
+        lines.append(f'Назначения по реестру на {as_of:%d.%m.%Y}. Сверьте полномочия с оригиналами приказов.')
+        for role, spec in REPRESENTATIVE_ROLES.items():
+            representative = parties['representatives'].get(role)
+            if representative:
+                value = ', '.join(filter(None, [representative.position, representative.full_name,
+                                                representative.organization, representative.order]))
+            elif role in parties['ambiguous_representative_roles']:
+                value = 'несколько действующих назначений, требуется выбор'
+            elif spec['required']:
+                value = 'полномочия не подтверждены'
+            else:
+                continue
+            lines.append(f"• {spec['title']} — {value}")
+        if (doc.data or {}).get('representatives', {}) != {
+                role: person.model_dump() for role, person in parties['representatives'].items()}:
+            lines.append('Состав представителей отличается от черновика. Нужна повторная проверка.')
+    if gaps:
+        lines.append('Проверка ограничена текущим актом и реестром ИД. Непрочитанные документы могут содержать недостающие сведения.')
+        issues = [*(doc.issues or []), *exec_docs.id_registry(ctx.db, ctx.org_id, doc.object_id)['issues']]
+        lines.extend('• ' + text for text in dict.fromkeys(i['message'] for i in issues))
+        if task.get('source_signature') and task['source_signature'] != _signature(ctx, doc.object_id):
+            lines.append('После подготовки акта изменились источники. Сверьте комплект заново.')
+        try:
+            validate_sources(ctx.db, ctx.storage, doc)
+        except (ValueError, OSError):
+            lines.append('Не удалось подтвердить актуальность оснований или формы. Требуется повторная сборка.')
+    return '\n'.join(lines)
+
+
+def revise(ctx, text):
+    """Accept explicit, unambiguous corrections from the user's turn only."""
+    import uuid
+    from datetime import datetime
+
+    from bis.agents.authoring_tasks import draft_reference, verified_document
+
+    task = ctx.draft_task
+
+    def reply(message, doc=None):
+        return AgentResult(text=message, agent=ctx.agent_name, provider='artifact_ledger', model='act-revision',
+                           documents=[draft_reference(doc)] if doc else [])
+
+    if not has_scope(ctx.user.role, 'documents:write') or len(task['document_ids']) != 1:
+        return reply('Для правки нужен один доступный черновик и права на изменение.')
+    ref = task['document_ids'][0]
+    if ctx.selected_document and ctx.selected_document != ref:
+        return reply('Открыт другой документ. Правка не применена.')
+    pattern = (r'\s*(?:(?:исправь|исправьте|измени|измените|поменяй|поменяйте|добавь|добавьте)\s+)?'
+               r'(?:дат[ау]\s+)?(начал[оа]|окончани[ея])(?:\s+работ)?\s*(?:на|—|:|-)?\s*(\d{2}\.\d{2}\.\d{4})[. !]*')
+    matched = re.fullmatch(pattern, text, re.I)
+    if not matched:
+        task['awaits_date'] = bool(re.search('дат', text, re.I))
+        return reply('Акт не изменён. Укажите отдельно дату начала или окончания работ, например «Дата начала работ 15.04.2025».')
+    try:
+        value = datetime.strptime(matched[2], '%d.%m.%Y').date()
+    except ValueError:
+        return reply('Такой календарной даты нет. Акт не изменён.')
+    field = 'work_start' if matched[1].casefold().startswith('начал') else 'work_end'
+    with ctx.db.begin_nested() as transaction:
+        locked = ctx.db.scalar(select(Document).where(Document.organization_id == ctx.org_id,
+            Document.id == uuid.UUID(ref), Document.object_id == uuid.UUID(task['object_id']))
+            .with_for_update().execution_options(populate_existing=True))
+        if not locked or not verified_document(ctx, ref, task):
+            return reply('Исходная версия акта недоступна. Акт не изменён.')
+        try:
+            changed = documents.revise_act_dates(ctx.db, ctx.storage, locked, {field: value}, ctx.user.id)
+            if not verified_document(ctx, ref, task):
+                raise ValueError('Не удалось проверить новую версию файла.')
+        except (ValueError, LookupError, OSError) as exc:
+            transaction.rollback()
+            return reply(f'Акт не изменён. {exc}')
+    task.pop('awaits_date', None)
+    task['missing'] = list(dict.fromkeys(i['field'] for i in locked.issues))
+    return reply('Дата исправлена в том же черновике. Журнал работ не менялся.' if changed
+                 else 'Эта дата уже указана. Сохранён прежний файл.', locked)

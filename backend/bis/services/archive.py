@@ -40,7 +40,7 @@ ARCHIVE_RULES: list[tuple[str, str]] = [
     ("project_doc", r"^\s*(?:рабочая\s+документация|проектная\s+документация|рд\s*(?:№|[-_\d]))"),
 ]
 KIND = {"aosr": "aosr", "aook": "aook", "scheme": "scheme", "ks2": "ks2", "ks3": "ks3", "order": "order",
-        "work_journal": "work_journal", "contract": "contract", "letter": "incoming_letter", "project_doc": "project_doc",
+        "work_journal": "work_journal", "addendum": "addendum", "contract": "contract", "letter": "incoming_letter", "project_doc": "project_doc",
         "upd": "supply_doc", "certificate": "certificate", "test_protocol": "test_protocol", "survey": "survey",
         "site_photo": "photo", "foreman_report": "other", "unknown": "other"}
 KNOWLEDGE = {"contract": "contract", "letter": "letter", "project_doc": "project_doc"}
@@ -170,6 +170,8 @@ def detect_type(gateway, text: str, name: str) -> tuple[str, str]:
     """(тип, кем определён)."""
     # тип — по названию файла и заголовку документа (первые строки), а не по упоминаниям в тексте:
     # в договоре встречаются «КС-2» и «АОСР», в письме — «исполнительная схема»
+    if re.match(r'^\s*дополнительное\s+соглашение\b', text, re.I):
+        return 'addendum', 'rules'
     if re.match(r'^\s*договор(?:\s+(?:суб)?подряда|\s*№|\s+(?:поставки|оказания))', text, re.I):
         return 'contract', 'rules'
     head = "\n".join(ln for ln in text.splitlines() if ln.strip())[:300]

@@ -160,3 +160,10 @@ def test_cli_writes_failure_report_without_credentials(tmp_path, monkeypatch):
     assert main(['acceptance', str(manifest), '--url', 'http://bis.test', '--report', str(output)]) == 1
     assert 'private-fixture-token' not in output.read_text(encoding='utf-8')
     assert '"passed": false' in output.read_text(encoding='utf-8')
+
+
+@pytest.mark.parametrize('provider,model', [('project_registry', 'letter-outline'), ('executive_draft', 'scoped-facts')])
+def test_programmatic_workflow_does_not_count_as_a_model_call(provider, model):
+    from bis.acceptance import model_observed
+
+    assert not model_observed({'provider': provider, 'model': model})

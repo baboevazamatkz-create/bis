@@ -23,7 +23,24 @@ ORGANIZATION_FORM = re.compile(r'\bпо\s+(?:(?:нашей|нашему|утве
 CUSTOMER = re.compile(r'\bзаказчик(?:у|а|ом|е|ам|ов|ами|ах)?\b', re.I)
 
 
+INCOMING = re.compile(r'^\s*(?:пожалуйста,?\s+)?(?:обработай(?:те)?|зарегистрируй(?:те)?)\s+входящ\w*\s+письм', re.I)
+
+
+def read_only(text):
+    # Neither a quoted imperative nor a request for advice grants permission to write.
+    if '?' in text or DECLINE.search(text):
+        return True
+    action = ASK_ACT.search(text)
+    if action:
+        lead = text[:action.start()].strip()
+        if lead and not re.fullmatch(r'(?:(?:пожалуйста|бис|bis|да|теперь|тогда|срочно|прошу)[,!. ]*)+', lead, re.I):
+            return True
+    return False
+
+
 def intent(text):
+    if read_only(text) or INCOMING.match(text):
+        return None
     if re.search(r'\bответь\s+на\s+(?:письмо|претензию)\b', text, re.I):
         return 'letter'
     if not requests_write(text):
@@ -53,6 +70,14 @@ def prepare(ctx, user_text, previous, rows, form_version_id=None):
     if incompatible_state:
         state = {}
     kind = intent(user_text)
+    if state and not kind and not (DECLINE.search(user_text) or EDIT.search(user_text)):
+        from bis.agents.executive_drafts import review_question
+
+        review = review_question(ctx, state, user_text)
+        if review:
+            ctx.suspended_task = state
+            return user_text, AgentResult(text=review, agent=ctx.agent_name,
+                                         provider='artifact_ledger', model='act-review')
     if DECLINE.search(user_text) and (kind or state):
         ctx.draft_task = {}
         ctx.suspended_task = {}
@@ -62,17 +87,30 @@ def prepare(ctx, user_text, previous, rows, form_version_id=None):
     if not state and meta.get('model') == 'cancelled-task' and AFFIRM.fullmatch(user_text.strip()):
         return user_text, AgentResult(text='Сейчас нет поручения, ожидающего подтверждения.', agent=ctx.agent_name,
                                      provider='artifact_ledger', model='cancelled-task')
+    if state.get('status') == 'proposed':
+        # A proposal cannot resume through generic follow-ups, file requests or an unrelated 'yes'.
+        if meta.get('proposed_task_id') == state.get('id') and AFFIRM.fullmatch(user_text.strip()):
+            state.update(status='pending', allow_incomplete=True, confirmed_by_user=True)
+        else:
+            state = {}
     allow_affirmation = bool(meta.get('awaits_draft_permission'))
+    # A question quoting a permission phrase is not a command, including during a pending task.
+    consent = bool(PARTIAL.search(user_text) and '?' not in user_text
+                   and not re.search(r'\bне\s+(?:надо|нужно|созда|дела|оформ)', user_text, re.I)
+                   and (kind or re.match(r'^\s*(?:да\b|сделай|создай|подготовь|оформи|составь|оставь|допускаю|согласен|продолж)', user_text, re.I)))
     same_request = bool(state and ' '.join(user_text.casefold().split()) == ' '.join(state['request'].casefold().split()))
-    continuing_edit = bool(state and state.get('status') == 'created' and EDIT.search(user_text))
+    date_answer = state.get('awaits_date') and re.match(r'\s*(?:дат[ау]\s+)?(?:начал[оа]|окончани[ея])\b', user_text, re.I)
+    continuing_edit = bool(state and state.get('status') == 'created' and (EDIT.search(user_text) or date_answer))
     followup = bool(same_request or AFFIRM.fullmatch(user_text.strip()) or user_text.strip(' .!?').casefold() == 'пришли'
-                    or PARTIAL.search(user_text) or CONTINUE.search(user_text.strip()) or continuing_edit)
+                    or consent or (CONTINUE.search(user_text.strip()) and
+                                   ('?' not in user_text or state.get('status') in ('created', 'artifact_unavailable')))
+                      or continuing_edit)
     if kind and not same_request and not continuing_edit:
-        state = {'kind': kind, 'request': user_text, 'status': 'pending', 'document_ids': [],
-                 'organization_id': str(ctx.org_id), 'object_id': project,
-                 'expected': 'downloadable_document', 'allow_incomplete': bool(PARTIAL.search(user_text))}
+        from bis.agents.goals import new_task
+
+        state = new_task(ctx, kind, user_text, consent=consent)
     elif state and (followup or state.get('status') == 'needs_scope'):
-        if PARTIAL.search(user_text) or (AFFIRM.fullmatch(user_text.strip()) and state.get('status') == 'awaiting_permission' and allow_affirmation):
+        if consent or (AFFIRM.fullmatch(user_text.strip()) and state.get('status') == 'awaiting_permission' and allow_affirmation):
             state['allow_incomplete'] = True
     elif not state and followup and not incompatible_state:
         # Older histories can only resume uninterrupted directives in the same chat.
@@ -99,10 +137,20 @@ def prepare(ctx, user_text, previous, rows, form_version_id=None):
         refs = [draft_reference(doc) for ref in state.get('document_ids', [])
                 if (doc := verified_document(ctx, ref, state))]
         if refs:
+            state['status'] = 'created'
             return user_text, AgentResult(text='Файл черновика доступен ниже: «' + refs[0]['title'] + '».',
                                          agent=ctx.agent_name, documents=refs, provider='artifact_ledger', model='stored-file')
+        state['status'] = 'artifact_unavailable'
         return user_text, AgentResult(text='Ранее сохранённый файл сейчас недоступен. Для создания нового черновика поставьте новое поручение.',
                                      agent=ctx.agent_name, provider='artifact_ledger', model='unavailable')
+    if continuing_edit and read_only(user_text):
+        ctx.suspended_task = state
+        ctx.draft_task = {}
+        return user_text, None
+    if continuing_edit and state.get('document_ids') and state['kind'] in EXECUTIVE:
+        from bis.agents.executive_drafts import revise
+
+        return user_text, revise(ctx, user_text)
     if continuing_edit and state.get('document_ids'):
         return (user_text + '\nИзмени существующий черновик ' + ', '.join(state['document_ids']) +
                 ' через инструмент правки; не создавай второй документ.'), None
@@ -113,6 +161,10 @@ def prepare(ctx, user_text, previous, rows, form_version_id=None):
         from bis.agents.executive_drafts import run
 
         return state['request'], run(ctx, user_text)
+    if state.get('confirmed_by_user') and not kind:
+        from bis.agents.goals import LABELS
+
+        return f"Подготовь {LABELS[state['kind']]} по поручению пользователя. {request}", None
     if state.get('status') != 'created' and not kind:
         return state['request'] + '\nДополнение к этому же поручению: ' + user_text, None
     return user_text, None
@@ -123,6 +175,46 @@ DOCUMENT_TOOLS = {
     'create_aosr_draft': 'aosr', 'create_aook_draft': 'aook',
     'create_executive_scheme': 'scheme', 'create_remarks_sheet': 'remarks',
 }
+
+
+def allowed_writes(task, message):
+    """Capabilities are fixed by the original user turn, never by a delegate or retrieved text."""
+    from bis.services.executive_pipeline import is_work_report
+
+    if read_only(message):
+        return frozenset()
+    if INCOMING.match(message):
+        return frozenset({'process_incoming_letter'})
+    kind = task.get('kind')
+    if kind:
+        if task.get('status') == 'created':
+            return frozenset({'revise_letter_draft'} if kind == 'letter' else ())
+        return frozenset(name for name, target in DOCUMENT_TOOLS.items()
+                         if target == kind and name != 'revise_letter_draft') or frozenset({'create_document_draft'})
+    explicit = {
+        'confirm_volumes': r'подтверд(?:и|ите)\b.*объ[её]м',
+        'analyze_contract': r'(?:разбери(?:те)?|проанализируй(?:те)?)\b.*договор.*(?:внес|занес|добав|зарегистрир).*обязательств',
+    }
+    for name, command in explicit.items():
+        if re.match(r'^\s*(?:пожалуйста,?\s+)?' + command, message, re.I):
+            return frozenset({name})
+    if is_work_report(message) or re.search(r'(?i)^\s*(залили|уложили|смонтировали)\s+\d', message):
+        return frozenset({'prepare_executive_package', 'report_volume'})
+    if re.search(r'(?i)\bпроверь\w*\s+комплектност', message):
+        return frozenset({'create_remarks_sheet'})
+    if re.search(r'(?i)\bпостро\w*\s+исполнительн\w+\s+схем', message):
+        return frozenset({'create_executive_scheme'})
+    if not ASK_ACT.search(message) or re.search(r'(?i)\bне\s+' + ASK_ACT.pattern, message):
+        return frozenset()
+    # Existing registry operations have no draft-task kind.
+    operations = {
+        'задач|поручени': ('create_task', 'update_task'),
+        'обязательств': ('update_obligation',), 'объ[её]м': ('report_volume',),
+        'расход': ('record_material_usage',), 'приход|поступлени': ('record_material_receipt',),
+        'списани': ('create_writeoff_act',), 'кс-?[23]': ('create_ks2_ks3',),
+    }
+    return frozenset(tool for subject, tools in operations.items()
+                     if re.search(subject, message, re.I) for tool in tools)
 
 
 def incompatible_tool(task, name, arguments):
@@ -167,7 +259,15 @@ def verified_document(ctx, reference, task):
         if scope and scope.object_id is not None and doc.object_id is not None and doc.object_id != scope.object_id:
             return None
         assert_document(ctx.db, doc)
-        content = ctx.storage.get(doc.file_key)
+        from bis.services.documents import checked_bytes
+
+        if doc.status in ('cancelled', 'replaced', 'rejected', 'archived'):
+            return None
+        content = checked_bytes(ctx.storage, doc)
+        if (doc.data or {}).get('library_form') or (doc.data or {}).get('executive_run_id'):
+            from bis.services.executive_pipeline import validate_sources
+
+            validate_sources(ctx.db, ctx.storage, doc)
         if not content:
             return None
         if (doc.file_name or '').lower().endswith('.docx'):
@@ -176,10 +276,18 @@ def verified_document(ctx, reference, task):
             with ZipFile(io.BytesIO(content)) as package:
                 if package.testzip() or 'word/document.xml' not in package.namelist():
                     return None
-            if Word(io.BytesIO(content)).element.body is None:
+            body = Word(io.BytesIO(content)).element.body
+            if body is None:
                 return None
+            text = ' '.join(t.text or '' for t in body.xpath('.//w:t'))
+            if not text.strip() or re.search(r'\b(?:0001-01-01|01[./]01[./]0001)\b', text):
+                return None
+            if doc.kind in EXECUTIVE and not doc.data.get('library_form'):
+                work = ' '.join((doc.data.get('works') or '').split())
+                if not work or work.casefold() not in ' '.join(text.split()).casefold():
+                    return None
         return doc
-    except (AttributeError, ValueError, TypeError, LookupError, OSError, BadZipFile, XMLSyntaxError):
+    except (AttributeError, ValueError, TypeError, LookupError, OSError, BadZipFile, XMLSyntaxError, RuntimeError):
         return None
 
 
@@ -196,6 +304,8 @@ def draft_reference(doc):
 
 
 def finalize(ctx, result, effective_request):
+    if ctx.draft_task.get('status') == 'proposed':
+        return result
     if result.provider == 'artifact_ledger' or (result.provider == 'library' and result.model == 'form-validation'):
         return result
 
@@ -205,6 +315,10 @@ def finalize(ctx, result, effective_request):
         doc = verified_document(ctx, ref, ctx.draft_task)
         if doc is not None:
             refs.append(draft_reference(doc))
+    if not attempted and not ctx.writes and any(e.get('error_kind') == 'access' for e in ctx.trace):
+        result.text = 'Запись не выполнена. Проверьте права и соответствие действия исходному поручению.'
+        result.documents = []
+        return result
     if refs:
         # A read source is not the file just requested by the user.
         result.documents = refs
@@ -235,7 +349,8 @@ def finalize(ctx, result, effective_request):
             if ref['kind'] != 'letter':
                 continue
             labels = {'signer': 'подписант', 'signer_name': 'подписант', 'signer_position': 'должность',
-                      'addressee': 'адресат', 'contract': 'договор'}
+                      'addressee': 'адресат', 'contract': 'договор', 'contract_end': 'срок по договору',
+                      'change_basis': 'основание переноса', 'new_deadline': 'предлагаемый срок'}
             gaps = [labels[row['field']] for row in ref['field_evidence']
                     if row['field'] in labels and row['status'] in ('missing', 'conflict', 'needs_authority_review', 'needs_review')]
             if gaps:

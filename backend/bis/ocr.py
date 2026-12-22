@@ -1,4 +1,4 @@
-"""Распознавание сканов и фото документов (OCR): Yandex Vision OCR.
+"""Распознавание сканов и фото документов локально или через настроенного провайдера.
 
 Сканы PDF без текстового слоя и фото накладных, сертификатов, протоколов превращаются в текст,
 который дальше читает чтец документов. Ключ AI Studio, роль ai.vision.user.
@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import base64
 import io
+import shutil
+import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -24,6 +26,8 @@ class OCRError(Exception):
 
 def available() -> bool:
     s = get_settings()
+    if s.ocr_provider == "tesseract":
+        return bool(_local_engine())
     if s.ocr_provider == "yandex":
         return all(s.yandex())
     if s.ocr_provider in ("anthropic", "openai"):
@@ -39,7 +43,7 @@ def available() -> bool:
 
 def _anthropic_images(data: bytes, mime: str | None) -> list[dict[str, str]]:
     """Convert document pages into Anthropic-supported PNG/JPEG image blocks."""
-    from PIL import Image, ImageSequence
+    from PIL import Image
 
     mime = (mime or "").lower()
     out: list[dict[str, str]] = []
@@ -66,6 +70,15 @@ def _anthropic_images(data: bytes, mime: str | None) -> list[dict[str, str]]:
         finally:
             image.close()
 
+    for image in _page_images(data, mime, 1600):
+        encode(image)
+    return out
+
+
+def _page_images(data, mime, limit):
+    """Yield one independent image at a time, including blank pages and multipage TIFF."""
+    from PIL import Image, ImageSequence
+
     if "pdf" in mime:
         import pypdfium2 as pdfium
 
@@ -74,9 +87,9 @@ def _anthropic_images(data: bytes, mime: str | None) -> list[dict[str, str]]:
                 page = pdf[index]
                 try:
                     width, height = page.get_size()
-                    bitmap = page.render(scale=1600 / max(width, height))
+                    bitmap = page.render(scale=limit / max(width, height))
                     try:
-                        encode(bitmap.to_pil().copy())
+                        yield bitmap.to_pil().copy()
                     finally:
                         bitmap.close()
                 finally:
@@ -84,8 +97,44 @@ def _anthropic_images(data: bytes, mime: str | None) -> list[dict[str, str]]:
     else:
         with Image.open(io.BytesIO(data)) as image:
             for frame in ImageSequence.Iterator(image):
-                encode(frame.copy())
-    return out
+                yield frame.copy()
+
+
+def _local_engine():
+    executable = shutil.which('tesseract')
+    if not executable:
+        return None
+    try:
+        result = subprocess.run([executable, '--list-langs'], capture_output=True, timeout=5, check=True)
+        langs = set(result.stdout.decode('utf-8', errors='replace').splitlines())
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (executable, 'rus+eng' if 'eng' in langs else 'rus') if 'rus' in langs else None
+
+
+def _local_pages(data, mime):
+    engine = _local_engine()
+    if not engine:
+        raise OCRError('Для локального OCR нужен Tesseract с русским языком (rus).')
+    executable, languages = engine
+    pages = []
+    try:
+        for image in _page_images(data, (mime or '').lower(), 2600):
+            with image, io.BytesIO() as raw:
+                image.thumbnail((2600, 2600))
+                with image.convert('RGB') as rgb:
+                    rgb.save(raw, format='PNG')
+                try:
+                    result = subprocess.run([executable, 'stdin', 'stdout', '-l', languages],
+                                            input=raw.getvalue(), capture_output=True, timeout=45, check=True)
+                    pages.append(result.stdout.decode('utf-8').strip())
+                except (subprocess.SubprocessError, UnicodeError):
+                    pages.append('')  # preserve source page positions for the reading report
+    except Exception as exc:  # noqa: BLE001 — decoders expose format-specific exceptions
+        raise OCRError('Локальное распознавание не смогло прочитать страницу.') from exc
+    if not any(pages):
+        raise OCRError('Локальное распознавание не извлекло текст. Проверьте качество скана.')
+    return pages
 
 
 def _anthropic_recognize_pages(data: bytes, mime: str | None) -> list[str]:
@@ -146,6 +195,8 @@ def recognize(data: bytes, mime: str | None, client: httpx.Client | None = None)
 def recognize_pages(data: bytes, mime: str | None, client: httpx.Client | None = None) -> list[str]:
     """Текст по страницам (порядок сохраняется). Многостраничный PDF — по странице на запрос (синхронный API)."""
     s = get_settings()
+    if s.ocr_provider == 'tesseract':
+        return _local_pages(data, mime)
     if s.ocr_provider in ("anthropic", "openai"):
         if not available():
             raise OCRError("Модель OCR не настроена: выберите провайдера и модель с поддержкой изображений")

@@ -31,7 +31,7 @@ class AOOKArgs(AOSRArgs):
 
 def build_aook(ctx: AgentContext, args: AOOKArgs) -> tuple[AOOKData, ConstructionObject]:
     obj = _object(ctx, args.object_id)
-    p = docsvc.object_participants(ctx.db, ctx.org_id, obj.id, args.act_date, performer_id=args.performer_id)
+    p = docsvc.object_participants(ctx.db, ctx.org_id, obj.id, args.act_date, performer_id=args.performer_id, for_act=True)
     if p["developer"] is None:
         raise ValueError("У объекта не указан застройщик/технический заказчик — заполните карточку объекта")
     data = AOOKData(

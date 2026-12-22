@@ -128,7 +128,12 @@ def validate_aosr(d: AOSRData) -> list[Issue]:
     if not d.project_docs.strip():
         err("project_docs", "Не указана проектная/рабочая документация")
     if not d.work_start or not d.work_end:
-        err("work_start", "Не указаны даты начала и окончания работ")
+        if d.work_start:
+            err("work_end", "Не указана дата окончания работ")
+        elif d.work_end:
+            err("work_start", "Не указана дата начала работ")
+        else:
+            err("work_start", "Не указаны даты начала и окончания работ")
     elif d.work_end < d.work_start:
         err("work_end", "Дата окончания работ раньше даты начала")
     if d.date and d.work_end and d.date < d.work_end:

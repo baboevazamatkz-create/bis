@@ -26,6 +26,9 @@ from bis.services.library_access import SourceContext, document_predicate, organ
 class Role(StrEnum):
     organization = 'organization'
     developer = 'developer'
+    technical_customer = 'technical_customer'
+    general_contractor = 'general_contractor'
+    construction_control = 'construction_control'
     contractor = 'contractor'
     subcontractor = 'subcontractor'
     designer = 'designer'
@@ -46,7 +49,26 @@ class ProjectFields(BaseModel):
     end_date: dt.date | None = None
 
 
+class DiagramLink(BaseModel):
+    digest: str = Field(pattern=r'^[0-9a-f]{64}$')
+    node: Short
+    parent: Short
+
+
+# Pilot versions before BIS 2 read the base enum directly from JSON.
+EXTENDED_ROLES = {Role.technical_customer, Role.general_contractor, Role.construction_control}
+
+
+def _stored_role(role):
+    return {'role': 'other', 'specific_role': role.value} if role in EXTENDED_ROLES else {'role': role.value}
+
+
+def _role(row):
+    return Role(row.get('specific_role') or row['role'])
+
+
 class PartyFields(BaseModel):
+    diagram: DiagramLink | None = None
     key: str | None = None
     counterparty_id: uuid.UUID | None = None
     own: bool = False
@@ -177,9 +199,11 @@ def registered_parties(db, project, *, counterparties=None, contracts=None):
     for link in meta.get('links', []):
         cp_id = link.get('counterparty_id')
         row = org if link.get('own') else counterparties.get(uuid.UUID(cp_id)) if cp_id else None
-        party = add(Role(link['role']), row)
+        party = add(_role(link), row)
         if party:
             party['department'] = link.get('department')
+            if link.get('diagram'):
+                party['diagram'] = link['diagram']
 
     for contract in contracts:
         cp = counterparties.get(contract.counterparty_id)
@@ -270,6 +294,11 @@ def _appointments(db, project):
         .order_by(Appointment.id)))
 
 
+def appointment_current(ap, on_date):
+    return (not ap.order_date or ap.order_date <= on_date) and (
+        not ap.valid_from or ap.valid_from <= on_date) and (not ap.valid_to or ap.valid_to >= on_date)
+
+
 def registered_people(db, project, parties, *, on_date=None):
     meta = _meta(project)
     party_keys = {p['counterparty_id']: p['key'] for p in parties if p['counterparty_id']}
@@ -278,7 +307,7 @@ def registered_people(db, project, parties, *, on_date=None):
     for ap in _appointments(db, project):
         if not ap.person or ap.person.organization_id != project.organization_id:
             continue
-        if on_date and ((ap.valid_from and ap.valid_from > on_date) or (ap.valid_to and ap.valid_to < on_date)):
+        if on_date and not appointment_current(ap, on_date):
             continue
         info = meta.get('people', {}).get(str(ap.id), {})
         key = info.get('party_key')
@@ -307,7 +336,7 @@ def proposal(db, project):
     meta = _meta(project)
     by_key = {p['key']: p for p in parties}
     for saved in meta.get('partial_parties', []):
-        by_key.setdefault(saved['key'], {**saved, 'sources': [], 'contracts': []})
+        by_key.setdefault(saved['key'], {**saved, 'role': _role(saved), 'sources': [], 'contracts': []})
     baseline = {key: dict(party) for key, party in by_key.items()}
     proposed = defaultdict(lambda: defaultdict(set))
     project_fields = ProjectFields(**_fields(project, tuple(ProjectFields.model_fields))).model_dump(mode='json')
@@ -441,6 +470,10 @@ def _save_parties(db, project, org, submitted, meta, *, edit_org):
             row = org
         else:
             row = counterparts.get(party.counterparty_id) if party.counterparty_id else _matching_party(counterparts.values(), values)
+            if party.diagram and not party.counterparty_id and (row is not None or any(
+                    party.inn and party.inn == cp.inn or party.name and party.name.casefold() == cp.name.casefold()
+                    for cp in (org, *counterparts.values()))):
+                raise StaleStructure('После загрузки схемы обнаружена совпадающая карточка. Сверьте участника вручную.')
             if party.counterparty_id and row is None:
                 raise ValueError('Карточка организации недоступна')
             if row is None and party.name:
@@ -453,13 +486,14 @@ def _save_parties(db, project, org, submitted, meta, *, edit_org):
                 _apply_fields(row, {field: value for field, value in values.items() if original.get(field) != value})
         if row is None:
             if any(values.values()) or party.department:
-                partial.append({**party.model_dump(mode='json'), 'key': key})
+                partial.append({**party.model_dump(mode='json'), **_stored_role(party.role), 'key': key})
             references[key] = (None, None)
             continue
         cp_id = None if party.own else row.id
         active_key = _key(party.role, cp_id, own=party.own)
         references[key] = (active_key, cp_id)
-        links[active_key] = dict(role=party.role.value, own=party.own,
+        links[active_key] = dict(**_stored_role(party.role), own=party.own,
+                                 diagram=party.diagram.model_dump() if party.diagram else None,
                                  counterparty_id=str(cp_id) if cp_id else None, department=party.department or None)
     for role, attr in ((Role.developer, 'developer_id'), (Role.designer, 'designer_id')):
         found = [p['counterparty_id'] for p in links.values() if p['role'] == role]

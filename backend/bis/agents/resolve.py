@@ -34,10 +34,10 @@ def _as_uuid(value) -> uuid.UUID | None:
 
 def obj_row(ctx, value: str | None) -> ConstructionObject:
     scope = ctx.db.info.get("source_context")
-    if scope and scope.strict and scope.object_id:
+    if scope and scope.object_id:
         if value and _as_uuid(value) and _as_uuid(value) != scope.object_id:
             raise LookupError("Нельзя использовать другой проект в текущей задаче")
-        value = str(scope.object_id)
+        value = value or str(scope.object_id)
     value = value or ctx.focus.get("object")
     objs = ctx.db.scalars(select(ConstructionObject).where(ConstructionObject.organization_id == ctx.org_id)
                           .order_by(ConstructionObject.created_at)).all()
@@ -50,6 +50,8 @@ def obj_row(ctx, value: str | None) -> ConstructionObject:
     else:
         found = [o for o in objs if o.status == "active"] or objs
     if len(found) == 1:
+        if scope and scope.object_id and found[0].id != scope.object_id:
+            raise LookupError("Нельзя использовать другой проект в текущей задаче")
         return found[0]
     if not found:
         raise LookupError("Объект не найден" + (": " + "; ".join(f"{o.code or ''} {o.name}" for o in objs[:15])

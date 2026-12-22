@@ -7,13 +7,14 @@ import json
 from collections import defaultdict
 from decimal import Decimal
 
-from sqlalchemy import Numeric, String, cast, or_, select, update
+from sqlalchemy import Numeric, String, cast, func, or_, select, update
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 
-from bis.models import ConstructionObject, Document, EstimateItem, IntakeEvent, WorkVolume
+from bis.models import ConstructionObject, Document, EstimateItem, IntakeEvent, KnowledgeSource, WorkVolume
 from bis.models.facts import FactConflict, FactDecision, FactSnapshot, ProjectFact
 from bis.services.library_access import SourceContext, bind_context, document_predicate
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 class SourceInProgress(RuntimeError):
     pass
 
@@ -76,14 +77,26 @@ def normalized(predicate, value):
 
 def source_documents(ctx, project_id):
     return select(Document).where(Document.organization_id == ctx.org_id, Document.object_id == project_id,
-        Document.kind.in_(DOCUMENT_KINDS), Document.status.notin_(['cancelled', 'replaced', 'rejected']),
+        Document.kind.in_(DOCUMENT_KINDS), Document.status.notin_(['cancelled', 'replaced', 'rejected', 'archived', 'terminated']),
         Document.data['executive_run_id'].astext.is_(None),
+        or_(Document.source != 'generated', Document.status.in_(['approved', 'signed', 'registered'])),
         document_predicate(SourceContext(ctx.org_id, project_id, True)))
 
 
 def current_query(ctx, project_id):
     docs = source_documents(ctx, project_id).with_only_columns(Document.id)
+    # A withdrawn source must disappear from direct queries and conflict resolution immediately.
+    # Compare the exact set, including text and vision indexes, without loading chunk bodies.
+    active = select(func.jsonb_agg(aggregate_order_by(KnowledgeSource.id, KnowledgeSource.id))).where(
+        KnowledgeSource.document_id == FactSnapshot.document_id, KnowledgeSource.organization_id == ctx.org_id,
+        KnowledgeSource.status == 'active', KnowledgeSource.chunk_count > 0).correlate(FactSnapshot).scalar_subquery()
+    # Before version 2 a directly read file could have no index record. Only keep such a
+    # snapshot when no source exists at all. An inactive source must not look like a missing one.
+    unindexed = ~select(KnowledgeSource.id).where(KnowledgeSource.organization_id == ctx.org_id,
+        KnowledgeSource.document_id == FactSnapshot.document_id).correlate(FactSnapshot).exists()
     document_snapshots = select(FactSnapshot.id).join(Document, Document.id == FactSnapshot.document_id).where(
+        or_(FactSnapshot.details['source_ids'] == active,
+            unindexed & (func.coalesce(FactSnapshot.details['source_ids'], func.jsonb_build_array()) == func.jsonb_build_array())),
         Document.id.in_(docs), FactSnapshot.file_key.is_not_distinct_from(Document.file_key), FactSnapshot.kind == Document.kind)
     reports = select(IntakeEvent.id).where(IntakeEvent.organization_id == ctx.org_id, IntakeEvent.object_id == project_id)
     volumes = select(FactSnapshot.id).join(WorkVolume, WorkVolume.id == FactSnapshot.work_volume_id).join(
@@ -141,7 +154,7 @@ def _publish(ctx, *, project_id, origin_key, fingerprint, text_hash, kind, title
     primary_keys = work_keys(headline) & families
     primary_work = '|'.join(sorted(primary_keys)) if len(primary_keys) == 1 else ''
     single_place = _LOC.search(context_text) if len(all_locations) == 1 else None
-    snap.details = {**snap.details, 'scope_location': single_place[0] if single_place else None, 'scope_work': primary_work}
+    snap.details = {**snap.details, 'locations': sorted(all_locations), 'scope_location': single_place[0] if single_place else None, 'scope_work': primary_work}
     for n, claim in enumerate(claims):
         matches = [p for p in (pages or []) if claim.quote and _contains(p.content, claim.quote)]
         page_numbers = {p.page for p in matches}
@@ -182,7 +195,15 @@ def cached_snapshots(ctx, docs):
     ids = [d.id for d in docs]
     snapshots = ctx.db.scalars(select(FactSnapshot).where(FactSnapshot.organization_id == ctx.org_id,
         FactSnapshot.document_id.in_(ids), FactSnapshot.state.in_(['active', 'partial', 'unread', 'stale']))).all() if ids else []
-    return {s.document_id: s for s in snapshots}
+
+    active_ids = defaultdict(list)
+    if snapshots:
+        for doc_id, source_id in ctx.db.execute(select(KnowledgeSource.document_id, KnowledgeSource.id).where(
+                KnowledgeSource.organization_id == ctx.org_id, KnowledgeSource.document_id.in_(ids),
+                KnowledgeSource.status == 'active', KnowledgeSource.chunk_count > 0)):
+            active_ids[doc_id].append(str(source_id))
+    return {s.document_id: s for s in snapshots if s.state != 'active'
+            or sorted(active_ids[s.document_id]) == s.details.get('source_ids', [])}
 
 
 def is_current(ctx, doc, snapshot, text=None):
@@ -193,7 +214,12 @@ def is_current(ctx, doc, snapshot, text=None):
 
 def index_document(ctx, doc, text=None, *, refresh=False, recover=True):
     from bis.services import executive_pipeline as p
-    from bis.services.document_text import document_chunks, document_text
+    from bis.services.document_text import (
+        document_chunks,
+        document_text,
+        extraction_coverage,
+        index_withdrawn,
+    )
 
     if doc.organization_id != ctx.org_id or not doc.object_id or doc.kind not in DOCUMENT_KINDS or (doc.data or {}).get('executive_run_id'):
         raise ValueError('Для реестра нужен исходный документ выбранного проекта')
@@ -203,8 +229,9 @@ def index_document(ctx, doc, text=None, *, refresh=False, recover=True):
     if locked is None:
         raise SourceInProgress('Источник уже разбирается или изменился. Повторите проверку после завершения обработки')
     chunks = document_chunks(ctx.db, doc)
-    text = text if text is not None else document_text(ctx.db, doc, ctx.storage)
-    if not text.strip() and recover:
+    if text is None:
+        text = '\n'.join(c.content for c in chunks) or document_text(ctx.db, doc, ctx.storage)
+    if not text.strip() and recover and not index_withdrawn(ctx.db, doc):
         text = p.read_source(ctx, doc)
         chunks = document_chunks(ctx.db, doc)
     file_hash, error = None, None
@@ -215,7 +242,9 @@ def index_document(ctx, doc, text=None, *, refresh=False, recover=True):
             error = str(exc)
     engine_signature = extractor_signature(ctx)
     text_hash = hashlib.sha256(text.encode()).hexdigest()
-    input_signature = digest([engine_signature, doc.kind, text_hash, file_hash, doc.file_key,
+    reading = extraction_coverage(ctx.db, doc)
+    source_ids = sorted({c.source_id for c in chunks})
+    input_signature = digest([engine_signature, doc.kind, text_hash, file_hash, doc.file_key, reading, source_ids,
         [(c.page, c.content) for c in chunks]])
     marker = (doc.data or {}).get('facts_snapshot_id')
     import uuid
@@ -230,13 +259,13 @@ def index_document(ctx, doc, text=None, *, refresh=False, recover=True):
     else:
         extracted, complete, method = p.source_facts(ctx, doc, text, refresh=refresh, persist=False)
         valid = [f for f in extracted.facts if p.verified_fact(f, text)]
-        complete = complete and len(valid) == len(extracted.facts)
+        complete = complete and len(valid) == len(extracted.facts) and reading['complete'] is not False
         snap = _publish(ctx, project_id=project_id, origin_key='document:' + str(doc.id),
             fingerprint=digest([input_signature, [f.model_dump() for f in valid], complete, method]),
             text_hash=text_hash, kind=doc.kind, title=doc.title, method=method, claims=valid, document=doc,
             file_hash=file_hash, pages=chunks, context_text=text,
             details={'complete': complete, 'input_signature': input_signature, 'extractor_signature': engine_signature, 'chunks': len(chunks),
-                     'pages': sorted({c.page for c in chunks if c.page is not None}), 'claims': len(valid)})
+                     'reading': reading, 'source_ids': source_ids, 'pages': sorted({c.page for c in chunks if c.page is not None}), 'claims': len(valid)})
     doc.data = {**(doc.data or {}), 'facts_snapshot_id': str(snap.id), 'facts_attempt_at': dt.datetime.now(dt.UTC).isoformat()}
     return snap
 
@@ -285,6 +314,7 @@ def fact_out(fact, snapshot):
         'report_id': str(snapshot.intake_event_id) if snapshot.intake_event_id else None,
         'work_volume_id': str(snapshot.work_volume_id) if snapshot.work_volume_id else None,
         'library_version_id': str(snapshot.library_version_id) if snapshot.library_version_id else None,
+        'has_file': bool(snapshot.file_key and snapshot.file_sha256),
         'source_sha256': snapshot.file_sha256 or snapshot.text_sha256, 'method': snapshot.method,
         'state': snapshot.state}
 
@@ -373,17 +403,21 @@ def reconcile(ctx, project_id=None):
 
 
 def conflicts_out(ctx, conflicts):
+    if not conflicts:
+        return []
     ids = [__import__('uuid').UUID(v) for c in conflicts for v in c.fact_ids]
     pairs = ctx.db.execute(select(ProjectFact, FactSnapshot).join(FactSnapshot, FactSnapshot.id == ProjectFact.snapshot_id)
         .where(ProjectFact.organization_id == ctx.org_id, ProjectFact.id.in_(ids))).all() if ids else []
     facts = {str(f.id): fact_out(f, s) for f, s in pairs}
     project_id = scope(ctx)
     active_ids = {str(row[0]) for row in ctx.db.execute(current_query(ctx, project_id).with_only_columns(ProjectFact.id))}
+    latest = {d.conflict_id: d for d in ctx.db.scalars(select(FactDecision).where(
+        FactDecision.conflict_id.in_([c.id for c in conflicts]))
+        .order_by(FactDecision.conflict_id, FactDecision.revision))}
     result = []
     for c in conflicts:
         current_state = c.state if set(c.fact_ids) <= active_ids else 'stale'
-        decision = ctx.db.scalar(select(FactDecision).where(FactDecision.conflict_id == c.id)
-            .order_by(FactDecision.revision.desc()).limit(1))
+        decision = latest.get(c.id)
         result.append({'id': str(c.id), 'kind': c.kind, 'predicate': c.predicate, 'message': c.message,
             'state': current_state, 'revision': c.revision, 'location_key': c.location_key, 'work_key': c.work_key,
             'facts': [facts[i] for i in c.fact_ids if i in facts],
@@ -473,11 +507,16 @@ def index_work_volumes(ctx, project_id=None):
     rows = ctx.db.execute(select(WorkVolume, EstimateItem).join(EstimateItem, EstimateItem.id == WorkVolume.estimate_item_id)
         .where(WorkVolume.organization_id == ctx.org_id, WorkVolume.object_id == project_id,
                EstimateItem.organization_id == ctx.org_id, EstimateItem.object_id == project_id)).all()
+    existing = dict(ctx.db.execute(select(FactSnapshot.work_volume_id, FactSnapshot.fingerprint).where(
+        FactSnapshot.organization_id == ctx.org_id, FactSnapshot.object_id == project_id,
+        FactSnapshot.work_volume_id.is_not(None), FactSnapshot.state.in_(['active', 'partial']))).all()) if rows else {}
     for row, item in rows:
         quantity = format(Decimal(str(row.quantity)).normalize(), 'f')
         details = {'quantity': quantity, 'date': row.date.isoformat(), 'work': item.name,
                    'unit': item.unit, 'location': row.location, 'status': row.status,
                    'complete': row.status != 'reported' and row.date <= dt.date.today(), 'estimate_item_id': str(item.id)}
+        if existing.get(row.id) == digest(details):
+            continue
         quote = f"{item.name}; {row.location or ''}; {row.date.isoformat()}; {row.quantity} {item.unit}; {row.status}"
         claims = [Fact(field=field, value=value, quote=quote, location=row.location, work=item.name)
                   for field, value in (('work', item.name), ('work_date', row.date.isoformat()),

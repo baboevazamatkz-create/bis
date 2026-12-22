@@ -102,7 +102,7 @@ def _identity(party):
 
 def _party_roles(parties, people, project):
     by_role = defaultdict(list)
-    prefixes = {'organization': 'org', 'developer': 'developer', 'contractor': 'builder',
+    prefixes = {'organization': 'org', 'developer': 'developer', 'contractor': 'builder', 'general_contractor': 'builder',
                 'designer': 'designer', 'subcontractor': 'subcontractor'}
     for p in parties:
         if p['role'] in prefixes and p['name']:
@@ -136,6 +136,8 @@ def _representatives(index, people, roles, by_key):
         if expected and not any(_identity(p) == _identity(party) for p in roles[expected]):
             continue
         order = row['order_number']
+        if not (order or '').strip():
+            continue
         if order:
             order = f"Приказ о назначении № {order}"
             if row['order_date']:

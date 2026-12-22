@@ -10,11 +10,18 @@ from bis.models import KnowledgeChunk, KnowledgeSource
 from bis.rag.search import _hit
 
 
+def index_withdrawn(db, doc):
+    """A withdrawn index must not trigger a silent re-import of its original."""
+    statuses = set(db.scalars(select(KnowledgeSource.status).where(
+        KnowledgeSource.organization_id == doc.organization_id, KnowledgeSource.document_id == doc.id)))
+    return bool(statuses and 'active' not in statuses)
+
+
 def document_chunks(db, doc, *, include_vision=True):
     rows = db.execute(select(KnowledgeChunk, KnowledgeSource).join(
         KnowledgeSource, KnowledgeSource.id == KnowledgeChunk.source_id).where(
         KnowledgeSource.organization_id == doc.organization_id, KnowledgeSource.document_id == doc.id,
-        KnowledgeSource.status.notin_(['cancelled', 'replaced']))
+        KnowledgeSource.status == 'active')
         .order_by(KnowledgeSource.created_at, KnowledgeSource.id, KnowledgeChunk.ord)).all()
     # Text and vision are separate sources: never interleave their chunk ordinals.
     rows.sort(key=lambda row: bool((row[1].meta or {}).get("vision")))
@@ -24,7 +31,7 @@ def document_chunks(db, doc, *, include_vision=True):
 def document_text(db, doc, storage=None):
     chunks = document_chunks(db, doc)
     text = "\n".join(c.content for c in chunks)
-    if not text.strip() and storage is not None and doc.file_key:
+    if not text.strip() and storage is not None and doc.file_key and not index_withdrawn(db, doc):
         from bis.rag.parsers import UnsupportedFormat, parse_file
 
         with contextlib.suppress(UnsupportedFormat):
@@ -63,7 +70,7 @@ def query_windows(chunks, query, max_chars=1500):
 def extraction_coverage(db, doc):
     """A full text window is independent of whether the original was fully extracted."""
     sources = db.scalars(select(KnowledgeSource).where(KnowledgeSource.organization_id == doc.organization_id,
-        KnowledgeSource.document_id == doc.id, KnowledgeSource.status.notin_(['cancelled', 'replaced']))).all()
+        KnowledgeSource.document_id == doc.id, KnowledgeSource.status == 'active')).all()
     reports = []
     current = (doc.data or {}).get('reading')
     if current:

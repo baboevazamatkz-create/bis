@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from collections import defaultdict
 from datetime import UTC, date, datetime
@@ -55,9 +56,9 @@ def party_from_counterparty(cp: Counterparty) -> Party:
 
 
 def object_participants(db: Session, org_id: uuid.UUID, object_id: uuid.UUID, on_date: date | None = None,
-                        *, performer_id: uuid.UUID | None = None) -> dict[str, Any]:
+                        *, performer_id: uuid.UUID | None = None, for_act: bool = False) -> dict[str, Any]:
     """Участники объекта и действующие представители по приказам — для заполнения ИД."""
-    from bis.services.project_participants import Role, registered_parties
+    from bis.services.project_participants import Role, appointment_current, registered_parties
 
     obj = db.get(ConstructionObject, object_id)
     if obj is None or obj.organization_id != org_id:
@@ -69,16 +70,42 @@ def object_participants(db: Session, org_id: uuid.UUID, object_id: uuid.UUID, on
     if performer_id and str(performer_id) not in subcontractors:
         raise ValueError("Указанный исполнитель отсутствует среди субподрядчиков проекта")
     candidates = defaultdict(dict)
+    appointments = {}
+    # Contacts are useful in the registry even without a mandate. Do not put them in signature slots.
+    def selected_party(role, preferred_id=None):
+        matching = [p for p in parties if p['role'] == role and p['name']]
+        if preferred_id:
+            return next((p for p in matching if p['counterparty_id'] == str(preferred_id)), None)
+        return matching[0] if len(matching) == 1 else None
+
+    developer = selected_party(Role.developer, obj.developer_id)
+    designer = selected_party(Role.designer, obj.designer_id)
+    builders = [p for p in parties if p['role'] in (Role.contractor, Role.general_contractor) and p['name']]
+    builder = builders[0] if len(builders) == 1 else None
+    has_builder = bool(builders)
+    builder_ids = {builder['counterparty_id']} if builder else (set() if has_builder else {None})
+    eligible = {
+        'developer_control': {developer['counterparty_id']} if developer else set(),
+        'designer': {designer['counterparty_id']} if designer else set(),
+        'builder': builder_ids, 'builder_control': builder_ids,
+        'performer': {str(performer_id)} if performer_id else set(subcontractors) | builder_ids,
+    }
     others: list[Representative] = []
     performers = set()
     rows = db.scalars(select(Appointment).where(Appointment.organization_id == org_id, Appointment.object_id == object_id)
                       .order_by(Appointment.order_date.desc().nulls_last(), Appointment.id))
     for ap in rows:
-        if (ap.valid_from and ap.valid_from > on_date) or (ap.valid_to and ap.valid_to < on_date):
+        if not appointment_current(ap, on_date):
             continue
         person: Person = ap.person
-        if person.organization_id != org_id or not person.full_name:
+        if not person or person.organization_id != org_id or not person.full_name:
             continue
+        if for_act:
+            if ap.role not in REPRESENTATIVE_ROLES or not (ap.order_number or '').strip():
+                continue
+            identity = str(person.counterparty_id) if person.counterparty_id else None
+            if identity not in eligible.get(ap.role, ()):
+                continue
         if ap.role == 'performer':
             if performer_id and person.counterparty_id != performer_id:
                 continue
@@ -91,31 +118,25 @@ def object_participants(db: Session, org_id: uuid.UUID, object_id: uuid.UUID, on
         rep = Representative(position=person.position or "", full_name=person.full_name, nrs_id=person.nrs_id,
                              order=order, organization=org_name)
         if ap.role in REPRESENTATIVE_ROLES:
-            candidates[ap.role].setdefault(person.id, rep)
+            candidates[ap.role][ap.id] = rep
+            appointments[ap.id] = ap
         else:
             others.append(rep)
 
-    def party_for(role, preferred_id=None):
-        matching = [p for p in parties if p['role'] == role and p['name']]
-        if preferred_id:
-            preferred = next((p for p in matching if p['counterparty_id'] == str(preferred_id)), None)
-            if preferred:
-                return Party.model_validate(preferred)
-        return Party.model_validate(matching[0]) if len(matching) == 1 else None
-
-    contractor = party_for(Role.contractor)
-    if contractor is None:
-        ambiguous = sum(p['role'] == Role.contractor and bool(p['name']) for p in parties) > 1
-        contractor = Party(name="") if ambiguous else party_from_org(org)
+    contractor = Party.model_validate(builder) if builder else (Party(name="") if has_builder else party_from_org(org))
     inferred_performer = next(iter(performers)) if len(performers) == 1 else None
     performer = subcontractors.get(str(performer_id or inferred_performer))
+    party_ids = {role: row['counterparty_id'] or str(org_id) for role, row in (
+        ('developer', developer), ('builder', builder), ('designer', designer), ('performer', performer)) if row}
     return {
         "object": obj,
         "object_name": obj.name + (f", {obj.address}" if obj.address else ""),
         "builder": contractor,
-        "developer": party_for(Role.developer, obj.developer_id),
-        "designer": party_for(Role.designer, obj.designer_id),
+        "developer": Party.model_validate(developer) if developer else None,
+        "designer": Party.model_validate(designer) if designer else None,
         "performer": Party.model_validate(performer) if performer else None,
+        **({"party_ids": party_ids, "appointments": {role: appointments[next(iter(reps))] for role, reps in candidates.items()
+                             if len(reps) == 1}} if for_act else {}),
         "representatives": {role: next(iter(reps.values())) for role, reps in candidates.items() if len(reps) == 1},
         "ambiguous_representative_roles": [role for role, reps in candidates.items() if len(reps) > 1],
         "other_representatives": others,
@@ -128,6 +149,19 @@ def review_content(db, org_id, object_id, contract_id, kind, data):
 
     rules = applicable(db, org_id, object_id, kind, data.get('subject'))
     return {**data, 'rule_checks': evaluate(rules, data, contract_id), 'claim_checks': draft_checks(data)}
+
+
+def artifact_metadata(kind: str, content: bytes) -> dict:
+    return {'kind': kind, 'sha256': hashlib.sha256(content).hexdigest(), 'size': len(content)}
+
+
+def checked_bytes(storage: Storage, doc: Document) -> bytes:
+    """Validate exactly the bytes returned to the caller. Legacy originals have no BIS digest."""
+    content = storage.get(doc.file_key)
+    expected = (doc.data or {}).get('artifact')
+    if expected is not None and (not content or expected != artifact_metadata(doc.kind, content)):
+        raise ValueError('Файл не соответствует сохранённой версии документа. Проверьте источник.')
+    return content
 
 
 def save_document(
@@ -163,6 +197,7 @@ def save_document(
         data = {**data, 'source_discovery': discovery}
     if created_by.startswith('agent:') or data.get('authoring'):
         data = review_content(db, org_id, object_id, contract_id, kind, data)
+        data = {**data, 'artifact': artifact_metadata(kind, file_bytes)}
     key = storage.put(file_bytes, file_name, prefix=f"documents/{org_id}")
     doc = Document(
         organization_id=org_id, kind=kind, title=title, number=number, date=doc_date, status="draft",
@@ -357,7 +392,7 @@ def revise_letter(db: Session, storage: Storage, doc: Document, changes: dict[st
         object_id=doc.object_id, locked_basis=basis)
     import hashlib
 
-    old_digest = hashlib.sha256(storage.get(doc.file_key)).hexdigest()
+    old_digest = hashlib.sha256(checked_bytes(storage, doc)).hexdigest()
     previous = list(original.get('revisions') or [])
     from datetime import UTC, datetime
 
@@ -377,7 +412,7 @@ def revise_letter(db: Session, storage: Storage, doc: Document, changes: dict[st
                                             else 'user_confirmed' if user_edit else 'needs_review', method='user' if user_edit else 'model'))
     doc.file_key = storage.put(content, doc.file_name or 'Письмо.docx', prefix=f'documents/{doc.organization_id}')
     doc.title = f'Исх. № {data.number}: {data.subject[:200]}'
-    doc.data = {**original, **data.model_dump(mode='json'),
+    doc.data = {**original, **data.model_dump(mode='json'), 'artifact': artifact_metadata(doc.kind, content),
                 'authoring': {**(original.get('authoring') or {}), 'basis': revised_basis},
                 'field_evidence': evidence, 'revisions': previous}
     used = db.info.pop('used_library_form', None)
@@ -405,6 +440,10 @@ def rule_review(db, doc):
 
 
 def approve_document(db: Session, doc: Document, user: User) -> Document:
+    if (doc.data or {}).get('artifact'):
+        from bis.services.storage import get_storage
+
+        checked_bytes(get_storage(), doc)
     if doc.status not in ("draft", "on_approval", "rejected"):
         raise ValueError(f"Документ в статусе «{doc.status}» нельзя утвердить")
     if doc.source == 'generated':
@@ -452,3 +491,67 @@ def reject_document(db: Session, doc: Document, user: User, reason: str) -> Docu
             content=f"Замечание к документу «{doc.title}»: {reason.strip()}", source=f"document:{doc.id}",
         ))
     return doc
+
+
+def revise_act_dates(db, storage, doc, updates, actor):
+    """Correct the same chat draft. The change is local to the act, not a journal entry."""
+    from bis.documents.aook import AOOKData, render_aook, validate_aook
+    from bis.documents.common import docx_text, fmt_date_long
+    from bis.services.library_forms import render
+    from bis.services.source_values import value_record
+
+    before = doc.data
+    if (doc.status != 'draft' or doc.source != 'generated' or doc.kind not in ('aosr', 'aook')
+            or not before.get('investigation_id') or before.get('executive_run_id')
+            or not updates or not set(updates) <= {'work_start', 'work_end'}):
+        raise ValueError('Изменение допустимо только для дат работ в текущем черновике акта.')
+    original = checked_bytes(storage, doc)
+    schema, validate, builtin = ((AOSRData, validate_aosr, render_aosr) if doc.kind == 'aosr'
+                                  else (AOOKData, validate_aook, render_aook))
+    data = schema.model_validate({**before, **updates})
+    if date.min in updates.values():
+        raise ValueError('Служебная дата не может подтверждать выполнение работы.')
+    if any(day > (doc.date or date.today()) or day > date.today() for day in updates.values()):
+        raise ValueError('Дата выполнения работ позже даты акта или сегодняшнего дня.')
+    if data.work_start and data.work_end and data.work_end < data.work_start:
+        raise ValueError('Окончание работ не может быть раньше начала.')
+    fields = {key: day.isoformat() for key, day in updates.items() if before.get(key) != day.isoformat()}
+    if not fields:
+        return False
+    if any(f['predicate'] in fields for f in before.get('authoring_facts', [])):
+        raise ValueError('Дата взята из источника. Сначала сверьте расхождение с журналом работ.')
+    form = before.get('library_form')
+    if form:
+        try:
+            raw = render(db, storage, doc.organization_id, doc.kind, data, doc.object_id, version_id=form['version_id'])
+            if db.info.get('used_library_form', {}).get('sha256') != form['sha256']:
+                raise ValueError('Изменилась версия исходной формы.')
+        finally:
+            db.info.pop('used_library_form', None)
+    elif before.get('act_renderer') == 'builtin':
+        raw = builtin(data)
+    else:
+        raise ValueError('Нельзя подтвердить исходный шаблон акта. Сохранена прежняя редакция.')
+    text = ' '.join(docx_text(raw).split())
+    if not all(fmt_date_long(day) in text or fmt_date(day) in text or day.isoformat() in text
+               for day in updates.values()):
+        raise ValueError('Форма не отобразила указанную дату.')
+    evidence = [row for row in before.get('field_evidence', []) if row['field'] not in fields]
+    evidence.extend(value_record(field, value, 'document', source_type='user_correction',
+                    status='user_confirmed', method='user', source_id=actor) for field, value in fields.items())
+    history = [*before.get('revisions', []), {'sha256': hashlib.sha256(original).hexdigest(),
+               'actor': f'user:{actor}', 'changed_at': datetime.now(UTC).isoformat(),
+               'changed_fields': sorted(fields), 'previous_values': {k: before.get(k) for k in fields}}]
+    rendered = {**before, **fields, 'artifact': artifact_metadata(doc.kind, raw),
+                'revisions': history, 'field_evidence': evidence}
+    rendered.pop('reviewed_rules', None)
+    doc.data = review_content(db, doc.organization_id, doc.object_id, doc.contract_id, doc.kind, rendered)
+    # Retain engineering and coverage gaps even if both date slots are now filled.
+    old_issues = [i.model_dump() for i in validate(schema.model_validate(before)) if i.field in ('work_start', 'work_end')]
+    doc.issues = [i for i in doc.issues if i not in old_issues] + [
+        i.model_dump() for i in validate(data) if i.field in ('work_start', 'work_end')]
+    doc.file_key = storage.put(raw, doc.file_name, prefix=f'documents/{doc.organization_id}')
+    audit(db, doc.organization_id, actor_type='user', actor=str(actor), action='document.revise',
+          entity_type='document', entity_id=doc.id, details={'changed_fields': sorted(fields)})
+    db.flush()
+    return True
