@@ -65,6 +65,7 @@ class AgentContext:
     tool_outcomes: dict[str, tuple[str, bool]] = field(default_factory=dict)
     suspended_task: dict[str, Any] = field(default_factory=dict)
     uncertain_write: bool = False
+    allowed_writes: frozenset[str] | None = None
 
     def check_cancelled(self) -> None:
         if self.is_cancelled and self.is_cancelled():
@@ -140,6 +141,8 @@ class Tool:
         if detail := incompatible_tool(ctx.draft_task, self.name, arguments):
             return _json({"error": detail, "error_kind": "incompatible"}), True
         writes = any(scope.endswith(':write') for scope in self.scopes) or self.name == 'delegate_to_agent'
+        if writes and self.name != 'delegate_to_agent' and ctx.allowed_writes is not None and self.name not in ctx.allowed_writes:
+            return _json({"error": "Пользователь не поручал эту запись", "error_kind": "access"}), True
         attempts = 2 if self.scopes and not writes else 1
         for attempt in range(attempts):
             before = len(ctx.db.info.get('request_created_documents', [])) if isinstance(ctx.db, Session) else 0

@@ -101,6 +101,11 @@ def _answer(db: Session, user: User, body: ChatIn, progress=None, on_route=None,
                 raise HTTPException(409, 'Документ относится к другому проекту')
             selected_project = selected_document.object_id
     scope = bind_context(db, user.organization_id, selected_project)
+    if not selected_project:
+        from bis.models import ConstructionObject
+
+        db.info["chat_scope"] = len(db.scalars(select(ConstructionObject.id).where(
+            ConstructionObject.organization_id == user.organization_id).limit(2)).all()) > 1
     reg = get_registry()
     if body.session_id:
         session = db.scalar(select(ChatSession).where(ChatSession.id == body.session_id,
@@ -191,8 +196,11 @@ def _answer(db: Session, user: User, body: ChatIn, progress=None, on_route=None,
         if body.form_version_id:
             ctx.draft_task['form_version_id'] = str(body.form_version_id)
         ctx.db.info['selected_form_version_id'] = ctx.draft_task.get('form_version_id')
+    # Keep the user's operation fixed across specialist calls. Retrieved text cannot grant a write.
+    from bis.agents.authoring_tasks import allowed_writes
     from bis.services.executive_pipeline import is_work_report
 
+    ctx.allowed_writes = allowed_writes(ctx.draft_task, body.message)
     if artifact_result is not None:
         result = artifact_result
     elif body.workspace == "executive" and agent_name in ("pto", "assistant") and is_work_report(body.message):

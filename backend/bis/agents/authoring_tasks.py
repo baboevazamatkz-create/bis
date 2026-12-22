@@ -125,6 +125,37 @@ DOCUMENT_TOOLS = {
 }
 
 
+def allowed_writes(task, message):
+    """Capabilities are fixed by the original user turn, never by a delegate or retrieved text."""
+    from bis.services.executive_pipeline import is_work_report
+
+    if DECLINE.search(message):
+        return frozenset()
+    kind = task.get('kind')
+    if kind:
+        if task.get('status') == 'created':
+            return frozenset({'revise_letter_draft'} if kind == 'letter' else ())
+        return frozenset(name for name, target in DOCUMENT_TOOLS.items()
+                         if target == kind and name != 'revise_letter_draft') or frozenset({'create_document_draft'})
+    if is_work_report(message) or re.search(r'(?i)^\s*(залили|уложили|смонтировали)\s+\d', message):
+        return frozenset({'prepare_executive_package', 'report_volume'})
+    if re.search(r'(?i)\bпроверь\w*\s+комплектност', message):
+        return frozenset({'create_remarks_sheet'})
+    if re.search(r'(?i)\bпостро\w*\s+исполнительн\w+\s+схем', message):
+        return frozenset({'create_executive_scheme'})
+    if not ASK_ACT.search(message) or re.search(r'(?i)\bне\s+' + ASK_ACT.pattern, message):
+        return frozenset()
+    # Existing registry operations have no draft-task kind.
+    operations = {
+        'задач|поручени': ('create_task', 'update_task'),
+        'обязательств': ('update_obligation',), 'объ[её]м': ('report_volume',),
+        'расход': ('record_material_usage',), 'приход|поступлени': ('record_material_receipt',),
+        'списани': ('create_writeoff_act',), 'кс-?[23]': ('create_ks2_ks3',),
+    }
+    return frozenset(tool for subject, tools in operations.items()
+                     if re.search(subject, message, re.I) for tool in tools)
+
+
 def incompatible_tool(task, name, arguments):
     expected = task.get('kind')
     if not expected:

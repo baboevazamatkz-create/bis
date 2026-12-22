@@ -44,10 +44,11 @@ def organization_documents(scope):
             LibraryFile.state == 'ready', LibraryVersion.state == 'ready')
 
 
-def document_predicate(scope):
+def document_predicate(scope, *, legacy=False):
     return and_(Document.organization_id == scope.organization_id, or_(
         Document.object_id == scope.object_id if scope.object_id else false(),
         Document.id.in_(organization_documents(scope)),
+        Document.object_id.is_(None) if legacy else false(),
         and_(Document.object_id.is_(None), func.jsonb_extract_path_text(Document.data, "library_scope") == "organization")),
         or_(func.jsonb_extract_path_text(Document.data, "library_version_id").is_(None),
             Document.id.in_(select(LibraryVersion.document_id).where(LibraryVersion.id.in_(active_versions(scope))))))
@@ -139,7 +140,9 @@ def enforce_reads(state):
         predicate = and_(model.organization_id == scope.organization_id,
             model.object_id == scope.object_id if scope.object_id else false())
         state.statement = state.statement.options(with_loader_criteria(model, predicate, include_aliases=True))
-    if not scope.strict:
+    # A project selection is a boundary even in installations using built-in forms.
+    # Unassigned legacy files and global standards remain readable outside strict mode.
+    if not scope.strict and not scope.object_id and not state.session.info.get("chat_scope"):
         return
     from bis.models import (
         Appointment,
@@ -153,12 +156,20 @@ def enforce_reads(state):
     )
     from bis.models.works import EstimateItem, MaterialReceipt, MaterialUsage, ScheduleTask, WorkVolume
 
-    allowed_docs = select(Document.id).where(document_predicate(scope))
-    allowed_sources = select(KnowledgeSource.id).where(source_predicate(scope),
+    docs = document_predicate(scope, legacy=not scope.strict)
+    allowed_docs = select(Document.id).where(docs)
+    sources = source_predicate(scope)
+    if not scope.strict:
+        legacy = and_(or_(KnowledgeSource.organization_id == scope.organization_id,
+                          KnowledgeSource.organization_id.is_(None)),
+                      func.jsonb_extract_path_text(KnowledgeSource.meta, "library_version_id").is_(None),
+                      or_(KnowledgeSource.document_id.is_(None), KnowledgeSource.document_id.in_(allowed_docs)))
+        sources = or_(sources, legacy)
+    allowed_sources = select(KnowledgeSource.id).where(sources,
                                                      KnowledgeSource.status.notin_(["cancelled", "replaced"]))
     stmt = state.statement.options(
-        with_loader_criteria(Document, document_predicate(scope), include_aliases=True),
-        with_loader_criteria(KnowledgeSource, source_predicate(scope), include_aliases=True),
+        with_loader_criteria(Document, docs, include_aliases=True),
+        with_loader_criteria(KnowledgeSource, sources, include_aliases=True),
         with_loader_criteria(KnowledgeChunk, KnowledgeChunk.source_id.in_(allowed_sources), include_aliases=True),
         with_loader_criteria(DocumentLink, and_(DocumentLink.from_document_id.in_(allowed_docs),
             or_(DocumentLink.to_document_id.is_(None), DocumentLink.to_document_id.in_(allowed_docs))), include_aliases=True),
@@ -181,7 +192,7 @@ def enforce_reads(state):
 
 def assert_document(db, doc):
     scope = db.info.get("source_context")
-    if scope and scope.strict and doc:
-        allowed = db.scalar(select(Document.id).where(Document.id == doc.id, document_predicate(scope)))
+    if scope and (scope.strict or scope.object_id or db.info.get("chat_scope")) and doc:
+        allowed = db.scalar(select(Document.id).where(Document.id == doc.id, document_predicate(scope, legacy=not scope.strict)))
         if allowed is None:
             raise LookupError("Документ недоступен в выбранном проекте")
