@@ -591,6 +591,13 @@ class Agent:
             from bis.brain.orchestrator import answer, investigate, question_plan
 
             contract_question = re.search(r'договор|генподряд|субподряд|неустойк|оплат|аванс|гаранти', user_text, re.I)
+            if contract_question and not requests_write(user_text):
+                from bis.agents.contract_answers import contract_amount_answer
+
+                amount = contract_amount_answer(ctx, user_text)
+                if amount:
+                    return AgentResult(text=self._check_citations(ctx, amount), agent=self.name, citations=ctx.citations,
+                                       documents=ctx.documents, trace=ctx.trace, provider='contract_evidence', model='quoted-amount')
             if not requests_write(user_text) and not ctx.selected_document and not contract_question and question_plan(user_text, ctx.focus)['predicates'] and has_scope(ctx.user.role, 'documents:read'):
                 try:
                     with ctx.db.begin_nested():
