@@ -181,3 +181,28 @@ def test_diagram_rejects_cycles_and_unidentified_entities(client, auth, db, proj
     data['blocks'][1]['parent'] = 'object'
     response = client.post(url, json=data, headers=headers)
     assert response.json()['added'] == 0 and response.json()['warnings']
+
+
+def test_letter_uses_linked_recipient_and_deadline_without_model(client, auth, db, project):
+    from datetime import date
+
+    from test_bis2_workflows import saved
+
+    cp = Counterparty(organization_id=project.organization_id, name='АО Атлас', kind='customer')
+    db.add(cp)
+    db.flush()
+    project.name = 'Хандыга'
+    project.developer_id = cp.id
+    db.add(Contract(organization_id=project.organization_id, object_id=project.id, kind='general',
+                    our_role='contractor', counterparty_id=cp.id, number='ГП-27', end_date=date(2027, 7, 15)))
+    ap = appoint(db, project, 'Б-28')
+    ap.role = 'organization_signer'
+    db.commit()
+    result = _turn(client, auth, 'Подготовь письмо заказчику по объекту Хандыга о переносе сроков')
+    doc = saved(db, result)
+    assert 'АО Атлас' in doc.data['addressee'] and 'ГП-27' in doc.data['body'][0]
+    assert doc.data['signer_name'] == ap.person.full_name
+    assert 'new_deadline' in result['workflow']['missing'] and 'change_basis' in result['workflow']['missing']
+    assert any(row['field'] == 'contract_end' and row['value'] == '2027-07-15' for row in doc.data['field_evidence'])
+    again = _turn(client, auth, 'Где файл письма?', str(project.id), result['session_id'])
+    assert saved(db, again).id == doc.id

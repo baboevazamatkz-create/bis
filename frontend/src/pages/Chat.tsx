@@ -28,7 +28,7 @@ const evidenceField: Record<string, string> = {
   representative_developer_control: 'Строительный контроль заказчика', representative_performer: 'Исполнитель',
   representative_builder_control: 'Строительный контроль подрядчика', representative_designer: 'Проектировщик',
   coverage: 'Полнота чтения', completion: 'Выполнение работ', contract_end: 'Срок по карточке договора',
-  change_basis: 'Основание переноса', sender: 'Отправитель', addressee: 'Адресат', contract: 'Договор', project: 'Проект',
+  change_basis: 'Основание переноса', new_deadline: 'Предлагаемый срок', sender: 'Отправитель', addressee: 'Адресат', contract: 'Договор', project: 'Проект',
   sender_inn: 'ИНН отправителя', sender_kpp: 'КПП отправителя',
   sender_ogrn: 'ОГРН отправителя', sender_address: 'Адрес отправителя',
   form: 'Форма', signer: 'Подписант', signer_name: 'Подписант',

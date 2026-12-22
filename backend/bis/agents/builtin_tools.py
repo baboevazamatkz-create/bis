@@ -583,6 +583,20 @@ def create_letter_draft(ctx: AgentContext, args: LetterArgs) -> dict:
             args = args.model_copy(update={'signer_position': None, 'signer_name': None})
     if ctx.allowed_writes is not None and not authority:
         args = args.model_copy(update={'signer_position': None, 'signer_name': None})
+    schedule_change = bool(re.search(r'(?:перенос|изменени|продл[её]н)\w*\s+срок', request, re.I))
+    local = bool(ctx.db.info.get('local_letter'))
+    if local:
+        context = f'по объекту «{project.name}»' if project else '[уточнить объект]'
+        if contract:
+            context += f' в рамках договора № {contract.number}'
+        body = [f'Просим рассмотреть вопрос {args.subject[0].lower() + args.subject[1:]} {context}.']
+        if schedule_change:
+            body.extend(['Основание для пересмотра срока — [указать обстоятельства и подтверждающий документ].',
+                         'Предлагаемая дата завершения работ — [заполнить после согласования].'])
+        else:
+            body.append('[Указать обстоятельства, основание и предлагаемое решение.]')
+        body.append('Просим сообщить о принятом решении.')
+        args = args.model_copy(update={'body': body})
     data = LetterData(
         sender=docsvc.party_from_org(org), in_reply_to=args.in_reply_to, addressee=addressee or ['[Адресат: уточнить по договору]'],
         subject=args.subject, greeting=args.greeting, body=args.body, attachments=args.attachments,
@@ -613,6 +627,20 @@ def create_letter_draft(ctx: AgentContext, args: LetterArgs) -> dict:
         signer_from_model=bool(args.signer_name or args.signer_position),
         signer_authority=authority, signer_conflicts=authority_conflicts,
         form=(doc.data or {}).get('library_form'), basis=(doc.data or {}).get('authoring', {}).get('basis'))}
+    if local:
+        for row in doc.data['field_evidence']:
+            if row['field'] in ('body', 'subject'):
+                row['method'] = 'application'
+    if schedule_change:
+        from bis.services.source_values import value_record
+
+        deadline = contract.end_date.isoformat() if contract and contract.end_date else None
+        schedule = [value_record('contract_end', deadline, 'contract', source_type='contract_card' if contract else 'unresolved',
+                                 source_id=contract.id if contract else None, source_version=contract.updated_at if contract else None,
+                                 status='needs_review' if deadline else 'missing', method='card')]
+        for field in ('change_basis', 'new_deadline'):
+            schedule.append(value_record(field, None, 'document', source_type='unresolved', status='missing'))
+        doc.data = {**doc.data, 'field_evidence': [*doc.data['field_evidence'], *schedule]}
     if contract_choices:
         from bis.services.source_values import value_record
 

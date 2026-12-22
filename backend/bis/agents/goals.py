@@ -79,3 +79,33 @@ def receipt(ctx, result):
             'missing': missing, 'coverage': task.get('plan', {}).get('coverage'),
             'evidence': len({(r['source']['type'], r['source']['id']) for r in fields if r['source'].get('id')}),
             'verified': bool(verified)}
+
+
+def local_letter(ctx, tools):
+    """Use the existing authoring path when no language model is installed."""
+    import json
+    import re
+
+    from bis.agents.base import AgentResult
+
+    task = ctx.draft_task
+    if (task.get('kind') != 'letter' or task.get('status') != 'pending'
+            or 'create_letter_draft' not in tools or 'create_letter_draft' not in (ctx.allowed_writes or ())
+            or any(getattr(entry.provider, 'model', '') != 'offline' for entry in ctx.gateway.entries.values())):
+        return None
+    request = task['request']
+    topic = re.search(r'\b(?:о|об)\s+(.+)', request, re.I)
+    if not topic or re.search(r'\bответ\w*\s+на\b', request, re.I):
+        return None
+    subject = topic.group().strip(' .')[:300]
+    args = {'subject': subject[0].upper() + subject[1:], 'body': ['[Текст обращения требует проверки]']}
+    ctx.db.info['local_letter'] = True
+    try:
+        raw, error = tools['create_letter_draft'].run(ctx, args)
+    finally:
+        ctx.db.info.pop('local_letter', None)
+    ctx.trace.append({'tool': 'create_letter_draft', 'arguments': {'subject': args['subject']}, 'error': error})
+    text = ('Файл пока не создан. ' + json.loads(raw).get('error', 'Проверьте исходные данные.') if error
+            else 'Подготовлен редактируемый черновик по данным проекта без языковой модели. Проверьте текст перед отправкой.')
+    return AgentResult(text=text, agent=ctx.agent_name, documents=ctx.documents, trace=ctx.trace,
+                       provider='project_registry', model='letter-outline')
