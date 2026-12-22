@@ -16,9 +16,11 @@ def test_result_reports_actual_unknown_signer_instead_of_model_claim(monkeypatch
     from bis.agents.authoring_tasks import finalize
     from bis.agents.base import AgentResult
     content = io.BytesIO()
-    Document().save(content)
+    letter = Document()
+    letter.add_paragraph('Просим согласовать перенос сроков.')
+    letter.save(content)
     doc = SimpleNamespace(id=uuid.uuid4(), organization_id='org', object_id=None,
-        file_key='saved', file_name='test.docx', kind='letter',
+        file_key='saved', file_name='test.docx', kind='letter', status='draft',
         data={'authoring': {'basis': {'identity_review_required': True,
                                     'sample': {'title': 'Архивное исходящее письмо'}}}})
     monkeypatch.setattr(builtin_tools, '_doc_ref', lambda d: {'id': str(d.id), 'title': 'Письмо', 'kind': 'letter'})

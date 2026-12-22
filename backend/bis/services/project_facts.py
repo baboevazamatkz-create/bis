@@ -7,9 +7,10 @@ import json
 from collections import defaultdict
 from decimal import Decimal
 
-from sqlalchemy import Numeric, String, cast, or_, select, update
+from sqlalchemy import Numeric, String, cast, func, or_, select, update
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 
-from bis.models import ConstructionObject, Document, EstimateItem, IntakeEvent, WorkVolume
+from bis.models import ConstructionObject, Document, EstimateItem, IntakeEvent, KnowledgeSource, WorkVolume
 from bis.models.facts import FactConflict, FactDecision, FactSnapshot, ProjectFact
 from bis.services.library_access import SourceContext, bind_context, document_predicate
 
@@ -84,7 +85,13 @@ def source_documents(ctx, project_id):
 
 def current_query(ctx, project_id):
     docs = source_documents(ctx, project_id).with_only_columns(Document.id)
+    # A withdrawn source must disappear from direct queries and conflict resolution immediately.
+    # Compare the exact set, including text and vision indexes, without loading chunk bodies.
+    active = select(func.jsonb_agg(aggregate_order_by(KnowledgeSource.id, KnowledgeSource.id))).where(
+        KnowledgeSource.document_id == FactSnapshot.document_id, KnowledgeSource.organization_id == ctx.org_id,
+        KnowledgeSource.status == 'active', KnowledgeSource.chunk_count > 0).correlate(FactSnapshot).scalar_subquery()
     document_snapshots = select(FactSnapshot.id).join(Document, Document.id == FactSnapshot.document_id).where(
+        FactSnapshot.details['source_ids'] == func.coalesce(active, func.jsonb_build_array()),
         Document.id.in_(docs), FactSnapshot.file_key.is_not_distinct_from(Document.file_key), FactSnapshot.kind == Document.kind)
     reports = select(IntakeEvent.id).where(IntakeEvent.organization_id == ctx.org_id, IntakeEvent.object_id == project_id)
     volumes = select(FactSnapshot.id).join(WorkVolume, WorkVolume.id == FactSnapshot.work_volume_id).join(
@@ -183,7 +190,6 @@ def cached_snapshots(ctx, docs):
     ids = [d.id for d in docs]
     snapshots = ctx.db.scalars(select(FactSnapshot).where(FactSnapshot.organization_id == ctx.org_id,
         FactSnapshot.document_id.in_(ids), FactSnapshot.state.in_(['active', 'partial', 'unread', 'stale']))).all() if ids else []
-    from bis.models import KnowledgeSource
 
     active_ids = defaultdict(list)
     if snapshots:
@@ -391,17 +397,21 @@ def reconcile(ctx, project_id=None):
 
 
 def conflicts_out(ctx, conflicts):
+    if not conflicts:
+        return []
     ids = [__import__('uuid').UUID(v) for c in conflicts for v in c.fact_ids]
     pairs = ctx.db.execute(select(ProjectFact, FactSnapshot).join(FactSnapshot, FactSnapshot.id == ProjectFact.snapshot_id)
         .where(ProjectFact.organization_id == ctx.org_id, ProjectFact.id.in_(ids))).all() if ids else []
     facts = {str(f.id): fact_out(f, s) for f, s in pairs}
     project_id = scope(ctx)
     active_ids = {str(row[0]) for row in ctx.db.execute(current_query(ctx, project_id).with_only_columns(ProjectFact.id))}
+    latest = {d.conflict_id: d for d in ctx.db.scalars(select(FactDecision).where(
+        FactDecision.conflict_id.in_([c.id for c in conflicts])).distinct(FactDecision.conflict_id)
+        .order_by(FactDecision.conflict_id, FactDecision.revision.desc()))}
     result = []
     for c in conflicts:
         current_state = c.state if set(c.fact_ids) <= active_ids else 'stale'
-        decision = ctx.db.scalar(select(FactDecision).where(FactDecision.conflict_id == c.id)
-            .order_by(FactDecision.revision.desc()).limit(1))
+        decision = latest.get(c.id)
         result.append({'id': str(c.id), 'kind': c.kind, 'predicate': c.predicate, 'message': c.message,
             'state': current_state, 'revision': c.revision, 'location_key': c.location_key, 'work_key': c.work_key,
             'facts': [facts[i] for i in c.fact_ids if i in facts],
@@ -491,11 +501,16 @@ def index_work_volumes(ctx, project_id=None):
     rows = ctx.db.execute(select(WorkVolume, EstimateItem).join(EstimateItem, EstimateItem.id == WorkVolume.estimate_item_id)
         .where(WorkVolume.organization_id == ctx.org_id, WorkVolume.object_id == project_id,
                EstimateItem.organization_id == ctx.org_id, EstimateItem.object_id == project_id)).all()
+    existing = dict(ctx.db.execute(select(FactSnapshot.work_volume_id, FactSnapshot.fingerprint).where(
+        FactSnapshot.organization_id == ctx.org_id, FactSnapshot.object_id == project_id,
+        FactSnapshot.work_volume_id.is_not(None), FactSnapshot.state.in_(['active', 'partial']))).all()) if rows else {}
     for row, item in rows:
         quantity = format(Decimal(str(row.quantity)).normalize(), 'f')
         details = {'quantity': quantity, 'date': row.date.isoformat(), 'work': item.name,
                    'unit': item.unit, 'location': row.location, 'status': row.status,
                    'complete': row.status != 'reported' and row.date <= dt.date.today(), 'estimate_item_id': str(item.id)}
+        if existing.get(row.id) == digest(details):
+            continue
         quote = f"{item.name}; {row.location or ''}; {row.date.isoformat()}; {row.quantity} {item.unit}; {row.status}"
         claims = [Fact(field=field, value=value, quote=quote, location=row.location, work=item.name)
                   for field, value in (('work', item.name), ('work_date', row.date.isoformat()),

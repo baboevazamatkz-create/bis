@@ -74,7 +74,17 @@ def contract_amount_answer(ctx, question):
     if not advance and not re.search(r'сумм|стоимост|цен[аыуе]|сколько.*стоит', question, re.I):
         return None
     scope = ctx.db.info.get('source_context')
+    project = scope.object_id if scope else None
+    number = re.search(r'(?:договор\w*|контракт\w*)\s*№\s*([\w/-]+)', question, re.I)
     ref = ctx.selected_document or ctx.focus.get('document')
+    if number and project:
+        # Explicit reference replaces both inherited pointers, including a sticky selection.
+        ref = None
+        ctx.selected_document = None
+        ctx.focus.pop('document', None)
+        ctx.focus.pop('contract', None)
+        if not has_scope(ctx.user.role, 'registry:read'):
+            return REVIEW + 'Нет доступа к реестру договоров.'
     doc = None
     if ref:
         try:
@@ -86,7 +96,6 @@ def contract_amount_answer(ctx, question):
         assert_document(ctx.db, doc)
         if doc.status in INACTIVE:
             return REVIEW + 'Выбранная редакция недействительна.'
-    project = scope.object_id if scope else None
     if not doc and (not project or not advance and not re.search(r'договор|контракт', question, re.I)):
         return None
     contract = None
@@ -95,14 +104,17 @@ def contract_amount_answer(ctx, question):
                                        Contract.status == 'active')
         if doc:
             cards = cards.where(or_(Contract.document_id == doc.id, Contract.id == doc.contract_id))
-        number = re.search(r'(?:договор\w*|контракт\w*)\s*№\s*([\w/-]+)', question, re.I)
         if number:
-            cards = cards.where(Contract.number == number[1])
+            cards = cards.where(Contract.number.ilike(number[1].replace('_', r'\_')))
         options = ctx.db.scalars(cards.order_by(Contract.number, Contract.id).limit(9)).all()
         if len(options) > 1:
             return 'Уточните договор объекта — ' + ', '.join('№ ' + c.number for c in options) + '.'
+        if not options and (number or doc and doc.object_id == project):
+            return REVIEW + 'Действующая карточка для этого договора не найдена.'
         if options:
             contract = options[0]
+            if doc and contract.document_id and doc.id != contract.document_id:
+                return REVIEW + 'Выбранный файл отличается от оригинала в карточке договора.'
             if not doc and contract.document_id:
                 doc = ctx.db.scalar(select(Document).where(Document.id == contract.document_id,
                     Document.kind == 'contract', document_predicate(scope), Document.status.notin_(INACTIVE)))
@@ -135,7 +147,8 @@ def contract_amount_answer(ctx, question):
                     change.date and change.date > date.today()):
                 return REVIEW + f'Проверьте привязку, подписание и дату «{change.title}».'
             values, partial = _terms(ctx, change, pattern)
-            if partial:
+            # Even an amendment without a price/advance keyword can delete a referenced clause.
+            if partial or not values:
                 return REVIEW + f'Не удалось полностью проверить «{change.title}».'
             replacements.extend(values)
         if replacements:

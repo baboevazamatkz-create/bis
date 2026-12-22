@@ -71,16 +71,20 @@ def prepare(ctx, user_text, previous, rows, form_version_id=None):
         return user_text, AgentResult(text='Сейчас нет поручения, ожидающего подтверждения.', agent=ctx.agent_name,
                                      provider='artifact_ledger', model='cancelled-task')
     allow_affirmation = bool(meta.get('awaits_draft_permission'))
+    # A question quoting a permission phrase is not a command, including during a pending task.
+    consent = bool(PARTIAL.search(user_text) and '?' not in user_text
+                   and not re.search(r'\bне\s+(?:надо|нужно|созда|дела|оформ)', user_text, re.I)
+                   and (kind or re.match(r'^\s*(?:да\b|сделай|создай|подготовь|оформи|составь|оставь|допускаю|согласен|продолж)', user_text, re.I)))
     same_request = bool(state and ' '.join(user_text.casefold().split()) == ' '.join(state['request'].casefold().split()))
     continuing_edit = bool(state and state.get('status') == 'created' and EDIT.search(user_text))
     followup = bool(same_request or AFFIRM.fullmatch(user_text.strip()) or user_text.strip(' .!?').casefold() == 'пришли'
-                    or PARTIAL.search(user_text) or CONTINUE.search(user_text.strip()) or continuing_edit)
+                    or consent or (CONTINUE.search(user_text.strip()) and '?' not in user_text) or continuing_edit)
     if kind and not same_request and not continuing_edit:
         state = {'kind': kind, 'request': user_text, 'status': 'pending', 'document_ids': [],
                  'organization_id': str(ctx.org_id), 'object_id': project,
-                 'expected': 'downloadable_document', 'allow_incomplete': bool(PARTIAL.search(user_text))}
+                 'expected': 'downloadable_document', 'allow_incomplete': consent}
     elif state and (followup or state.get('status') == 'needs_scope'):
-        if PARTIAL.search(user_text) or (AFFIRM.fullmatch(user_text.strip()) and state.get('status') == 'awaiting_permission' and allow_affirmation):
+        if consent or (AFFIRM.fullmatch(user_text.strip()) and state.get('status') == 'awaiting_permission' and allow_affirmation):
             state['allow_incomplete'] = True
     elif not state and followup and not incompatible_state:
         # Older histories can only resume uninterrupted directives in the same chat.
@@ -145,6 +149,14 @@ def allowed_writes(task, message):
             return frozenset({'revise_letter_draft'} if kind == 'letter' else ())
         return frozenset(name for name, target in DOCUMENT_TOOLS.items()
                          if target == kind and name != 'revise_letter_draft') or frozenset({'create_document_draft'})
+    explicit = {
+        'confirm_volumes': r'подтверд(?:и|ите)\b.*объ[её]м',
+        'analyze_contract': r'(?:разбери(?:те)?|проанализируй(?:те)?)\b.*договор.*(?:внес|занес|добав|зарегистрир).*обязательств',
+        'process_incoming_letter': r'(?:обработай(?:те)?|зарегистрируй(?:те)?)\s+входящ\w*\s+письм',
+    }
+    for name, command in explicit.items():
+        if re.match(r'^\s*(?:пожалуйста,?\s+)?' + command, message, re.I):
+            return frozenset({name})
     if is_work_report(message) or re.search(r'(?i)^\s*(залили|уложили|смонтировали)\s+\d', message):
         return frozenset({'prepare_executive_package', 'report_volume'})
     if re.search(r'(?i)\bпроверь\w*\s+комплектност', message):
@@ -260,6 +272,10 @@ def finalize(ctx, result, effective_request):
         doc = verified_document(ctx, ref, ctx.draft_task)
         if doc is not None:
             refs.append(draft_reference(doc))
+    if not attempted and not ctx.writes and any(e.get('error_kind') == 'access' for e in ctx.trace):
+        result.text = 'Запись не выполнена. Проверьте права и соответствие действия исходному поручению.'
+        result.documents = []
+        return result
     if refs:
         # A read source is not the file just requested by the user.
         result.documents = refs

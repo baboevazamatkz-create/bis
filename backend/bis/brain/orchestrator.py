@@ -99,8 +99,8 @@ def investigate(ctx, question, object_id=None, *, budget=12, force=False, plan=N
         candidates.append(doc)
         (already_read if current else pending).append(doc)
     pending.sort(key=lambda doc: (
-        0 if plan['location'] and scope_matches(doc.title, plan['location']) else 1,
         1 if doc.id in cache and cache[doc.id].state in ('unread', 'partial') else 0,
+        0 if plan['location'] and scope_matches(doc.title, plan['location']) else 1,
         kinds.index(doc.kind) if doc.kind in kinds else 99, doc.created_at, str(doc.id)))
     read, unread, partial, failed = [str(d.id) for d in already_read], [], [], []
     for doc in pending[:budget]:
@@ -119,7 +119,10 @@ def investigate(ctx, question, object_id=None, *, budget=12, force=False, plan=N
             failed.append({'id': str(doc.id), 'title': doc.title, 'reason': str(exc) if isinstance(exc, ledger.SourceInProgress) else type(exc).__name__})
     ledger.index_work_volumes(ctx, project_id)
     conflicts = ledger.conflicts_out(ctx, ledger.reconcile(ctx, project_id))
-    relevant = [c for c in conflicts if (not plan['location'] or c['location_key'] == ledger.location_key(plan['location']))
+    read_ids = set(read)
+    relevant = [c for c in conflicts if c['state'] != 'stale'
+                and all(not f['document_id'] or f['document_id'] in read_ids for f in c['facts'])
+                and (not plan['location'] or c['location_key'] == ledger.location_key(plan['location']))
                 and (not plan['work_key'] or c['work_key'] == plan['work_key'])
                 and (not plan['predicates'] or c['predicate'] in plan['predicates'] or c['predicate'] == 'period')]
     stmt = ledger.current_query(ctx, project_id)

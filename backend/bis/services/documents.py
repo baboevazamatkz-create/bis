@@ -72,10 +72,22 @@ def object_participants(db: Session, org_id: uuid.UUID, object_id: uuid.UUID, on
     candidates = defaultdict(dict)
     appointments = {}
     # Contacts are useful in the registry even without a mandate. Do not put them in signature slots.
-    allowed_parties = {
-        'developer_control': {Role.developer, Role.technical_customer},
-        'builder': {Role.contractor}, 'builder_control': {Role.contractor},
-        'designer': {Role.designer}, 'performer': {Role.subcontractor, Role.contractor},
+    def selected_party(role, preferred_id=None):
+        matching = [p for p in parties if p['role'] == role and p['name']]
+        if preferred_id:
+            return next((p for p in matching if p['counterparty_id'] == str(preferred_id)), None)
+        return matching[0] if len(matching) == 1 else None
+
+    developer = selected_party(Role.developer, obj.developer_id)
+    designer = selected_party(Role.designer, obj.designer_id)
+    builder = selected_party(Role.contractor)
+    has_builder = any(p['role'] == Role.contractor and p['name'] for p in parties)
+    builder_ids = {builder['counterparty_id']} if builder else (set() if has_builder else {None})
+    eligible = {
+        'developer_control': {developer['counterparty_id']} if developer else set(),
+        'designer': {designer['counterparty_id']} if designer else set(),
+        'builder': builder_ids, 'builder_control': builder_ids,
+        'performer': {str(performer_id)} if performer_id else set(subcontractors) | builder_ids,
     }
     others: list[Representative] = []
     performers = set()
@@ -90,11 +102,8 @@ def object_participants(db: Session, org_id: uuid.UUID, object_id: uuid.UUID, on
         if for_act:
             if ap.role not in REPRESENTATIVE_ROLES or not (ap.order_number or '').strip():
                 continue
-            parties_for_role = {p['counterparty_id'] for p in parties if p['role'] in allowed_parties[ap.role]}
-            if not parties_for_role and ap.role in ('builder', 'builder_control', 'performer'):
-                parties_for_role.add(None)
             identity = str(person.counterparty_id) if person.counterparty_id else None
-            if identity not in parties_for_role:
+            if identity not in eligible.get(ap.role, ()):
                 continue
         if ap.role == 'performer':
             if performer_id and person.counterparty_id != performer_id:
@@ -113,26 +122,15 @@ def object_participants(db: Session, org_id: uuid.UUID, object_id: uuid.UUID, on
         else:
             others.append(rep)
 
-    def party_for(role, preferred_id=None):
-        matching = [p for p in parties if p['role'] == role and p['name']]
-        if preferred_id:
-            preferred = next((p for p in matching if p['counterparty_id'] == str(preferred_id)), None)
-            if preferred:
-                return Party.model_validate(preferred)
-        return Party.model_validate(matching[0]) if len(matching) == 1 else None
-
-    contractor = party_for(Role.contractor)
-    if contractor is None:
-        ambiguous = sum(p['role'] == Role.contractor and bool(p['name']) for p in parties) > 1
-        contractor = Party(name="") if ambiguous else party_from_org(org)
+    contractor = Party.model_validate(builder) if builder else (Party(name="") if has_builder else party_from_org(org))
     inferred_performer = next(iter(performers)) if len(performers) == 1 else None
     performer = subcontractors.get(str(performer_id or inferred_performer))
     return {
         "object": obj,
         "object_name": obj.name + (f", {obj.address}" if obj.address else ""),
         "builder": contractor,
-        "developer": party_for(Role.developer, obj.developer_id),
-        "designer": party_for(Role.designer, obj.designer_id),
+        "developer": Party.model_validate(developer) if developer else None,
+        "designer": Party.model_validate(designer) if designer else None,
         "performer": Party.model_validate(performer) if performer else None,
         **({"appointments": {role: appointments[next(iter(reps))] for role, reps in candidates.items()
                              if len(reps) == 1}} if for_act else {}),

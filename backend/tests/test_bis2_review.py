@@ -1,0 +1,113 @@
+"""Counterexamples added after the fixed before/after set. No production archive needed."""
+import secrets
+import uuid
+
+import pytest
+from sqlalchemy import select
+from test_bis2_workflows import REQUEST, appoint, register
+from test_bis2_workflows import project as project  # noqa: F401
+from test_executive_pipeline import context as context  # noqa: F401
+from test_orchestrator_tasks import _turn
+
+from bis.agents.authoring_tasks import allowed_writes
+from bis.brain.orchestrator import investigate
+from bis.models import Contract, Counterparty, Document
+from bis.services.documents import object_participants
+from bis.services.project_facts import current_query
+
+
+def agreement(db, project, value):
+    number = uuid.uuid4().hex[:8]
+    doc, _ = register(db, project, 'contract', 'Договор № ' + number,
+        f'Договор № {number} о строительстве здания.\n3.1. Аванс составляет {value} рублей.')
+    card = Contract(organization_id=project.organization_id, object_id=project.id,
+                    kind='general', number=number, document_id=doc.id)
+    db.add(card)
+    db.commit()
+    return card
+
+
+def test_contract_reference_supersedes_previous_focus(client, auth, db, project):
+    amounts = [100000 + secrets.randbelow(90000), 200000 + secrets.randbelow(90000)]
+    first, second = [agreement(db, project, n) for n in amounts]
+    session = None
+    for card, value in ((first, amounts[0]), (second, amounts[1]), (first, amounts[0])):
+        reply = _turn(client, auth, 'Какой аванс по договору № ' + card.number + '?', str(project.id), session)
+        assert str(value) in reply['text']
+        assert {c['document_id'] for c in reply['citations'] if c['used']} == {str(card.document_id)}
+        session = reply['session_id']
+    unknown = _turn(client, auth, 'Какой аванс по договору № Д-404?', str(project.id), session)
+    assert all(str(value) not in unknown['text'] for value in amounts)
+
+
+def test_implicit_amendment_requires_review(client, auth, db, project):
+    card = agreement(db, project, 680500)
+    register(db, project, 'addendum', 'Изменение условий',
+             f'Дополнительное соглашение к договору № {card.number}. Пункт 3.1 договора исключить.',
+             contract_id=card.id, status='signed')
+    reply = _turn(client, auth, 'Какой аванс по объекту?', str(project.id))
+    assert 'проверк' in reply['text'].lower() and '680500' not in reply['text']
+
+
+def test_question_does_not_authorize_incomplete_file(client, auth, db, project):
+    pid = str(project.id)
+    initial = _turn(client, auth, REQUEST, pid)
+    reply = _turn(client, auth, 'Что можно установить из того, что есть?', pid, initial['session_id'])
+    assert not reply['documents']
+    assert not db.scalar(select(Document.id).where(Document.object_id == project.id, Document.source == 'generated'))
+
+
+def test_designer_must_belong_to_selected_party(db, project):
+    a, b = [Counterparty(organization_id=project.organization_id, name='Проект ' + letter,
+                          kind='designer') for letter in ('А', 'Б')]
+    db.add_all([a, b])
+    db.flush()
+    project.designer_id = a.id
+    db.add(Contract(organization_id=project.organization_id, object_id=project.id, kind='design',
+                    our_role='customer', counterparty_id=b.id, number='П-22'))
+    ap = appoint(db, project, 'Б-11')
+    ap.person.counterparty_id = b.id
+    ap.role = 'designer'
+    db.commit()
+    parties = object_participants(db, project.organization_id, project.id, for_act=True)
+    assert parties['designer'].name == a.name
+    assert 'designer' not in parties['representatives']
+
+
+def journal(ctx, project, title, day='05'):
+    return register(ctx.db, project, 'work_journal', title,
+                    f'{day}.11.2025 участок 123 завершена прокладка кабеля ВВГнг-LS 3х2,5.')
+
+
+QUESTION = 'Когда завершена прокладка кабеля на участке 123?'
+
+
+def test_withdrawal_immediately_removes_cached_assertions(context, project):
+    doc, src = journal(context, project, 'Журнал 1')
+    assert investigate(context, QUESTION, project.id)['facts']
+    src.status = 'cancelled'
+    context.db.commit()
+    assert not context.db.execute(current_query(context, project.id)).all()
+    journal(context, project, 'Журнал 2', '06')
+    result = investigate(context, QUESTION, project.id, budget=1)
+    assert all(f['document_id'] != str(doc.id) for c in result['conflicts'] for f in c['facts'])
+
+
+def test_bad_scans_cannot_starve_other_candidates(context, project):
+    register(context.db, project, 'work_journal', 'Журнал участок 123', '')
+    doc, _ = journal(context, project, 'Отчёт смены')
+    first = investigate(context, QUESTION, project.id, budget=1)
+    assert first['coverage']['unread']
+    second = investigate(context, QUESTION, project.id, budget=1)
+    assert any(f['document_id'] == str(doc.id) for f in second['facts'])
+    assert second['state'] == 'partial'
+
+
+@pytest.mark.parametrize('message,tool', [
+    ('Подтверди выполненные объёмы', 'confirm_volumes'),
+    ('Разбери договор и занеси обязательства', 'analyze_contract'),
+    ('Обработай входящее письмо', 'process_incoming_letter'),
+])
+def test_authorization_is_operation_specific(message, tool):
+    assert allowed_writes({}, message) == {tool}
+    assert not allowed_writes({}, 'Не ' + message.lower())
