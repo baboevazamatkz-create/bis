@@ -70,6 +70,12 @@ def prepare(ctx, user_text, previous, rows, form_version_id=None):
     if not state and meta.get('model') == 'cancelled-task' and AFFIRM.fullmatch(user_text.strip()):
         return user_text, AgentResult(text='Сейчас нет поручения, ожидающего подтверждения.', agent=ctx.agent_name,
                                      provider='artifact_ledger', model='cancelled-task')
+    if state.get('status') == 'proposed':
+        # A proposal cannot resume through generic follow-ups, file requests or an unrelated 'yes'.
+        if meta.get('proposed_task_id') == state.get('id') and AFFIRM.fullmatch(user_text.strip()):
+            state.update(status='pending', allow_incomplete=True, confirmed_by_user=True)
+        else:
+            state = {}
     allow_affirmation = bool(meta.get('awaits_draft_permission'))
     # A question quoting a permission phrase is not a command, including during a pending task.
     consent = bool(PARTIAL.search(user_text) and '?' not in user_text
@@ -80,9 +86,9 @@ def prepare(ctx, user_text, previous, rows, form_version_id=None):
     followup = bool(same_request or AFFIRM.fullmatch(user_text.strip()) or user_text.strip(' .!?').casefold() == 'пришли'
                     or consent or (CONTINUE.search(user_text.strip()) and '?' not in user_text) or continuing_edit)
     if kind and not same_request and not continuing_edit:
-        state = {'kind': kind, 'request': user_text, 'status': 'pending', 'document_ids': [],
-                 'organization_id': str(ctx.org_id), 'object_id': project,
-                 'expected': 'downloadable_document', 'allow_incomplete': consent}
+        from bis.agents.goals import new_task
+
+        state = new_task(ctx, kind, user_text, consent=consent)
     elif state and (followup or state.get('status') == 'needs_scope'):
         if consent or (AFFIRM.fullmatch(user_text.strip()) and state.get('status') == 'awaiting_permission' and allow_affirmation):
             state['allow_incomplete'] = True
@@ -111,8 +117,10 @@ def prepare(ctx, user_text, previous, rows, form_version_id=None):
         refs = [draft_reference(doc) for ref in state.get('document_ids', [])
                 if (doc := verified_document(ctx, ref, state))]
         if refs:
+            state['status'] = 'created'
             return user_text, AgentResult(text='Файл черновика доступен ниже: «' + refs[0]['title'] + '».',
                                          agent=ctx.agent_name, documents=refs, provider='artifact_ledger', model='stored-file')
+        state['status'] = 'artifact_unavailable'
         return user_text, AgentResult(text='Ранее сохранённый файл сейчас недоступен. Для создания нового черновика поставьте новое поручение.',
                                      agent=ctx.agent_name, provider='artifact_ledger', model='unavailable')
     if continuing_edit and state.get('document_ids'):
@@ -125,6 +133,10 @@ def prepare(ctx, user_text, previous, rows, form_version_id=None):
         from bis.agents.executive_drafts import run
 
         return state['request'], run(ctx, user_text)
+    if state.get('confirmed_by_user') and not kind:
+        from bis.agents.goals import LABELS
+
+        return f"Подготовь {LABELS[state['kind']]} по поручению пользователя. {request}", None
     if state.get('status') != 'created' and not kind:
         return state['request'] + '\nДополнение к этому же поручению: ' + user_text, None
     return user_text, None
@@ -263,6 +275,8 @@ def draft_reference(doc):
 
 
 def finalize(ctx, result, effective_request):
+    if ctx.draft_task.get('status') == 'proposed':
+        return result
     if result.provider == 'artifact_ledger' or (result.provider == 'library' and result.model == 'form-validation'):
         return result
 

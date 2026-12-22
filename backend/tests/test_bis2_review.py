@@ -111,3 +111,26 @@ def test_bad_scans_cannot_starve_other_candidates(context, project):
 def test_authorization_is_operation_specific(message, tool):
     assert allowed_writes({}, message) == {tool}
     assert not allowed_writes({}, 'Не ' + message.lower())
+
+
+def test_model_interprets_goal_program_controls_scope_and_file(client, auth, db, project):
+    from bis.llm.gateway import LLMGateway, ProviderEntry, set_gateway
+    from bis.llm.providers.offline import ScriptedProvider
+    from bis.llm.types import Message, ToolCall
+
+    works = 'гидроизоляцию фундамента'
+    proposal = ToolCall('candidate', 'propose_goal', {'kind': 'aosr', 'subject': works})
+    model = ScriptedProvider([Message(role='assistant', tool_calls=[proposal])])
+    set_gateway(LLMGateway(entries={'test': ProviderEntry(model, 'confidential')}))
+    pid = str(project.id)
+    result = _turn(client, auth, f'Нам бы зафиксировать {works} перед обратной засыпкой', pid)
+    assert not result['documents'] and result['workflow']['kind'] == 'aosr'
+    assert not result['workflow']['verified'] and works in result['text']
+    assert not db.scalar(select(Document.id).where(Document.object_id == project.id, Document.source == 'generated'))
+    db.expire_all()
+    ready = _turn(client, auth, 'Да', pid, result['session_id'])
+    assert ready['workflow']['verified'] and ready['workflow']['id'] == result['workflow']['id']
+    doc = db.get(Document, uuid.UUID(ready['documents'][0]['id']))
+    assert doc.data['works'] == works and not doc.data.get('work_end')
+    replay = _turn(client, auth, 'Пришли файл', pid, result['session_id'])
+    assert replay['documents'][0]['id'] == str(doc.id) and len(model.calls) == 1

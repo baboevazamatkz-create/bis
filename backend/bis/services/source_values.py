@@ -105,7 +105,8 @@ def aosr_evidence(project, data, *, form=None, participants=None, facts=None):
             row = value_record(field, value, fact['category'], source_type='project_fact',
                                source_id=fact['document_id'], source_version=fact['source_sha256'],
                                page=fact['page'], fragment=fact['quote'], method=fact['method'], status='needs_review')
-            row['source'].update(fact_id=fact['id'], snapshot_id=fact['snapshot_id'])
+            row['source'].update(fact_id=fact['id'], snapshot_id=fact['snapshot_id'],
+                                 has_file=fact.get('has_file', False), title=fact.get('source_title'))
             rows.append(row)
         if not matches:
             rows.append(value_record(field, value, 'document', source_type='draft_request' if value else 'unresolved',

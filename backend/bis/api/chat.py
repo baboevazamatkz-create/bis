@@ -228,6 +228,9 @@ def _answer(db: Session, user: User, body: ChatIn, progress=None, on_route=None,
     from bis.services.claim_checks import check_claims
 
     claims = check_claims(result.text, result.citations, ctx.claim_reviews) if result.provider and result.model else []
+    from bis.agents.goals import receipt
+
+    workflow = receipt(ctx, result)
     saved_task = ctx.draft_task or ctx.suspended_task
     if session.object_id is None and saved_task.get('object_id') and saved_task.get('status') == 'created':
         session.object_id = uuid.UUID(saved_task['object_id'])
@@ -241,7 +244,9 @@ def _answer(db: Session, user: User, body: ChatIn, progress=None, on_route=None,
     db.add(ChatMessage(
         session_id=session.id, role="assistant", content=result.text, agent=agent_name,
         created_at=now + timedelta(microseconds=1),
-        meta={"claim_checks": claims, "citations": result.citations, "documents": result.documents, "trace": result.trace,
+        meta={"workflow": workflow,
+              "proposed_task_id": saved_task.get("id") if saved_task.get("status") == "proposed" else None,
+              "claim_checks": claims, "citations": result.citations, "documents": result.documents, "trace": result.trace,
               "provider": result.provider, "model": result.model, "routed_by": routed_by, "metrics": metrics,
               "awaits_draft_permission": ctx.draft_task.get('status') == 'awaiting_permission' and result.provider == 'executive_draft',
               "context": {"focus": ctx.focus, "selected_document": ctx.selected_document, "draft_task": saved_task}, "workspace": body.workspace},
@@ -250,6 +255,7 @@ def _answer(db: Session, user: User, body: ChatIn, progress=None, on_route=None,
     db.commit()
     return {
         "session_id": session.id,
+        "workflow": workflow,
         "agent": agent_name,
         "agent_title": agent.title,
         "routed_by": routed_by,

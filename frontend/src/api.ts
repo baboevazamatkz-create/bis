@@ -266,11 +266,13 @@ export interface DocRef {
   number: string | null;
   related_values?: DocRef['field_evidence'];
   field_evidence?: { field: string; value: unknown; entity_type: string; source: {
-    type: string; id?: string | null; version?: string | null; page?: number | null; fragment?: string | null; level?: string;
+    type: string; id?: string | null; version?: string | null; title?: string; snapshot_id?: string; has_file?: boolean; page?: number | null; fragment?: string | null; level?: string;
   }; status: string; current: boolean; conflicts: string[]; method: string }[];
 }
 
 export interface ChatReply {
+  workflow?: { title: string; stage: string; subject?: string; verified: boolean; missing: string[]; evidence: number;
+    coverage?: { read: number; candidates: number; unread: unknown[]; partial: unknown[]; failed: unknown[] } };
   claim_checks?: DocRef['claim_checks'];
   session_id: string;
   agent: string;

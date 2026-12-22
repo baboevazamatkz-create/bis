@@ -309,6 +309,7 @@ def fact_out(fact, snapshot):
         'report_id': str(snapshot.intake_event_id) if snapshot.intake_event_id else None,
         'work_volume_id': str(snapshot.work_volume_id) if snapshot.work_volume_id else None,
         'library_version_id': str(snapshot.library_version_id) if snapshot.library_version_id else None,
+        'has_file': bool(snapshot.file_key and snapshot.file_sha256),
         'source_sha256': snapshot.file_sha256 or snapshot.text_sha256, 'method': snapshot.method,
         'state': snapshot.state}
 
@@ -406,8 +407,8 @@ def conflicts_out(ctx, conflicts):
     project_id = scope(ctx)
     active_ids = {str(row[0]) for row in ctx.db.execute(current_query(ctx, project_id).with_only_columns(ProjectFact.id))}
     latest = {d.conflict_id: d for d in ctx.db.scalars(select(FactDecision).where(
-        FactDecision.conflict_id.in_([c.id for c in conflicts])).distinct(FactDecision.conflict_id)
-        .order_by(FactDecision.conflict_id, FactDecision.revision.desc()))}
+        FactDecision.conflict_id.in_([c.id for c in conflicts]))
+        .order_by(FactDecision.conflict_id, FactDecision.revision))}
     result = []
     for c in conflicts:
         current_state = c.state if set(c.fact_ids) <= active_ids else 'stale'

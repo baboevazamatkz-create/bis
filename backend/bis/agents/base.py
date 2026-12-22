@@ -615,6 +615,14 @@ class Agent:
                 except Exception as exc:  # noqa: BLE001 — recover through the existing grounded tools
                     log.warning('Реестр фактов недоступен: %s', exc)
         tools = self.available_tools(ctx, registry)
+        # A model can propose a structured goal when a free-form request has no write capability.
+        scope = ctx.db.info.get('source_context')
+        if (ctx.depth == 0 and self.name == 'assistant' and scope and scope.object_id
+                and ctx.allowed_writes == frozenset() and not ctx.draft_task and not ctx.suspended_task
+                and not ctx.selected_document and has_scope(ctx.user.role, 'documents:write') and '?' not in user_text):
+            from bis.agents.goals import propose_goal
+
+            tools.append(propose_goal)
         specs = [t.spec() for t in tools]
         by_name = {t.name: t for t in tools}
         messages = [Message(role="system", content=self.system_prompt(ctx)), *history]
@@ -761,6 +769,11 @@ class Agent:
                           details={"arguments": call.arguments, "error": is_error, "user": str(ctx.user.id)})
                 messages.append(Message(role="tool", content=content, tool_call_id=call.id, name=call.name,
                                         is_error=is_error))
+                if call.name == 'propose_goal' and not is_error:
+                    from bis.agents.goals import proposal_text
+
+                    return AgentResult(text=proposal_text(ctx.draft_task), agent=self.name, trace=ctx.trace,
+                                       provider=provider, model=model, usage=usage)
                 if category == "uncertain" or ctx.uncertain_write:
                     ctx.uncertain_write = True
                     write_blocked = True

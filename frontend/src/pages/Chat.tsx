@@ -22,14 +22,20 @@ interface Agent {
 }
 
 const evidenceField: Record<string, string> = {
-  sender: 'Отправитель', addressee: 'Адресат', contract: 'Договор', project: 'Проект',
+  object: 'Объект', developer: 'Застройщик (Заказчик)', works: 'Работы', project_docs: 'Рабочая документация',
+  work_start: 'Начало работ', work_end: 'Окончание работ', materials: 'Материалы', executive_docs: 'Исполнительные документы',
+  norms: 'Нормативные основания', representative_builder: 'Представитель подрядчика',
+  representative_developer_control: 'Строительный контроль заказчика', representative_performer: 'Исполнитель',
+  representative_builder_control: 'Строительный контроль подрядчика', representative_designer: 'Проектировщик',
+  coverage: 'Полнота чтения', completion: 'Выполнение работ', contract_end: 'Срок по карточке договора',
+  change_basis: 'Основание переноса', sender: 'Отправитель', addressee: 'Адресат', contract: 'Договор', project: 'Проект',
   sender_inn: 'ИНН отправителя', sender_kpp: 'КПП отправителя',
   sender_ogrn: 'ОГРН отправителя', sender_address: 'Адрес отправителя',
   form: 'Форма', signer: 'Подписант', signer_name: 'Подписант',
   signer_position: 'Должность подписанта', subject: 'Тема', body: 'Текст',
 };
 const evidenceSource: Record<string, string> = {
-  organization_card: 'карточка организации', project_card: 'карточка проекта',
+  project_fact: 'факт проекта', organization_card: 'карточка организации', project_card: 'карточка проекта',
   contract_card: 'карточка договора', project_structure: 'структура проекта',
   appointment: 'приказ о назначении', approved_library_form: 'подтверждённая форма',
   model_proposal: 'предложение модели', user_correction: 'исправление пользователя',
@@ -111,6 +117,11 @@ function Docs({ items, onError }: { items: DocRef[]; onError: (message: string) 
               {' · '}{item.status === 'user_confirmed' || item.status === 'approved' || item.status === 'registry' || item.status === 'confirmed_authority'
                 ? 'подтверждено' : item.status === 'missing' ? 'нет данных' : item.status === 'conflict' ? 'противоречие' : 'проверьте'}
               {item.source.level && ' · ' + ({project: 'база проекта', organization: 'база организации', knowledge: 'общая база'}[item.source.level] ?? item.source.level)}
+              {item.source.page != null && ` · стр. ${item.source.page}`}
+              {item.source.fragment && <div className="muted">«{item.source.fragment}»</div>}
+              {item.source.snapshot_id && item.source.has_file && <button className="btn small" onClick={() =>
+                void openFile(`/brain/facts/snapshots/${item.source.snapshot_id}/file`, item.source.title ?? 'Основание').catch(e => onError(e.message))
+              }>Открыть основание</button>}
               {!!item.conflicts?.length && <div>Варианты для проверки — {item.conflicts.join(' / ')}</div>}
             </div>)}
           </details>}
@@ -474,6 +485,15 @@ export default function Chat({ workspace = "platform" }: { workspace?: "platform
               <div className="bubble">{m.role === "assistant" ? <Rich onError={setError} citations={m.meta?.citations ?? []} text={m.content.replace(/^Источники:\s*\[\d[^\n]*$/gm, '').trim() || m.content} /> : m.content}</div>
               {m.role === "assistant" && (
                 <>
+                  {m.meta?.workflow && <div className="small note">
+                    <strong>{m.meta.workflow.title} · {m.meta.workflow.stage}</strong>
+                    {m.meta.workflow.subject && <div>{m.meta.workflow.subject}</div>}
+                    {m.meta.workflow.coverage && <div>Обработано источников {m.meta.workflow.coverage.read} из {m.meta.workflow.coverage.candidates}.
+                      {' '}Не прочитано {m.meta.workflow.coverage.unread.length}, частично {m.meta.workflow.coverage.partial.length},
+                      {' '}ошибок {m.meta.workflow.coverage.failed.length}.</div>}
+                    {m.meta.workflow.verified && <div>Связанных оснований в полях {m.meta.workflow.evidence}</div>}
+                    {!!m.meta.workflow.missing.length && <div>Уточнить — {m.meta.workflow.missing.map(field => evidenceField[field] ?? field).join(', ')}</div>}
+                  </div>}
                   <Claims rows={m.meta?.claim_checks}/>
                   <Docs items={m.meta?.documents ?? []} onError={setError} />
                   <Citations items={m.meta?.citations ?? []} text={m.content} onError={setError} expanded={executive && i === messages.length - 1 ? true : undefined} />
