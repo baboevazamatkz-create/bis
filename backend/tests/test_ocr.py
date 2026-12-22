@@ -97,3 +97,29 @@ def test_anthropic_converts_physical_pdf_and_tiff_pages_in_order():
     assert len(images) == 2
     pixels = [Image.open(io.BytesIO(base64.b64decode(image['data']))).getpixel((0, 0))[0] for image in images]
     assert pixels[0] > 240 and pixels[1] < 15
+
+
+def test_local_ocr_preserves_failed_middle_scan_and_never_calls_cloud(monkeypatch):
+    from bis import ocr
+    from bis.config import get_settings
+
+    monkeypatch.setattr(get_settings(), 'ocr_provider', 'tesseract')
+    monkeypatch.setattr(ocr, '_local_engine', lambda: ('tesseract', 'rus+eng'))
+    pages = iter(['Ведомость', None, 'Приложение'])
+    calls = []
+
+    def run(cmd, *, input, **kwargs):
+        calls.append(cmd)
+        assert input.startswith(b'\x89PNG')
+        value = next(pages)
+        if value is None:
+            raise ocr.subprocess.TimeoutExpired(cmd, 45)
+        return ocr.subprocess.CompletedProcess(cmd, 0, stdout=value.encode())
+
+    monkeypatch.setattr(ocr.subprocess, 'run', run)
+    assert ocr.recognize_pages(_pdf(3), 'application/pdf') == ['Ведомость', '', 'Приложение']
+    assert len(calls) == 3 and calls[0][0] == 'tesseract'
+    monkeypatch.setattr(ocr, '_local_engine', lambda: None)
+    assert not ocr.available()
+    with pytest.raises(ocr.OCRError, match='Tesseract'):
+        ocr.recognize_pages(_pdf(1), 'application/pdf')

@@ -187,10 +187,11 @@ def _reading_status():
     folder, key = settings.yandex()
     selected_config = configs.get(selected_provider) if not error else None
     cached_gateway = gateway_module._gateway
-    from bis import voice
+    from bis import ocr, voice
 
     return {'providers': providers, 'model_error': error,
-            'ocr_configured': (settings.ocr_provider == 'yandex' and bool(folder and key)) or
+            'ocr_configured': (settings.ocr_provider == 'tesseract' and ocr.available()) or
+                              (settings.ocr_provider == 'yandex' and bool(folder and key)) or
                               (settings.ocr_provider in ('anthropic', 'openai') and bool(selected_config and
                                   'vision' in selected_config.capabilities and selected_config.resolved_api_key())),
             'text_configured': text_configured, 'vision_configured': vision_configured,
@@ -413,6 +414,8 @@ def _save_ai_provider(body: AIProviderSetup):
             values['BIS_OCR_PROVIDER'] = body.provider
             if configured.embedding_provider == 'yandex':
                 values.update(BIS_EMBEDDING_PROVIDER='hash', BIS_VECTOR_ENABLED='false')
+    if configured.ocr_provider == 'tesseract':
+        values.pop('BIS_OCR_PROVIDER', None)
     save(values)
     set_gateway(None)
     from bis.brain.vision import reset_status
