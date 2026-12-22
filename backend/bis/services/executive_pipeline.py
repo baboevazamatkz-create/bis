@@ -917,7 +917,8 @@ def _save_draft(ctx, event, obj, participants, plan, gaps, attachments, evidence
         data.number = doc.number
         content = docsvc.render_with_org_template(ctx.db, ctx.storage, ctx.org_id, kind, data) or (render_aook(data) if kind == "aook" else render_aosr(data))
         doc.file_key = ctx.storage.put(content, doc.file_name, prefix=f"documents/{ctx.org_id}")
-        doc.data, doc.date, doc.status = data.model_dump(mode="json"), data.date, "draft"
+        doc.data = {**data.model_dump(mode="json"), 'artifact': docsvc.artifact_metadata(kind, content)}
+        doc.date, doc.status = data.date, "draft"
         used_form = ctx.db.info.pop("used_library_form", None)
         if used_form:
             from pathlib import Path
@@ -967,7 +968,7 @@ def bundle(ctx, event):
             if doc is None or not doc.file_key:
                 raise ValueError("Один из документов комплекта недоступен. Повторите проверку.")
             name = re.sub(r"[^\w.() -]", "_", doc.file_name or doc.title)[:150]
-            content = ctx.storage.get(doc.file_key)
+            content = docsvc.checked_bytes(ctx.storage, doc)
             total += len(content)
             if total > 64 * 1024 * 1024:
                 raise ValueError("Комплект больше 64 МБ. Скачайте документы отдельно.")

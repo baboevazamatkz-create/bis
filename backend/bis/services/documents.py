@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from collections import defaultdict
 from datetime import UTC, date, datetime
@@ -149,6 +150,19 @@ def review_content(db, org_id, object_id, contract_id, kind, data):
     return {**data, 'rule_checks': evaluate(rules, data, contract_id), 'claim_checks': draft_checks(data)}
 
 
+def artifact_metadata(kind: str, content: bytes) -> dict:
+    return {'kind': kind, 'sha256': hashlib.sha256(content).hexdigest(), 'size': len(content)}
+
+
+def checked_bytes(storage: Storage, doc: Document) -> bytes:
+    """Validate exactly the bytes returned to the caller. Legacy originals have no BIS digest."""
+    content = storage.get(doc.file_key)
+    expected = (doc.data or {}).get('artifact')
+    if expected is not None and (not content or expected != artifact_metadata(doc.kind, content)):
+        raise ValueError('Файл не соответствует сохранённой версии документа. Проверьте источник.')
+    return content
+
+
 def save_document(
     db: Session,
     storage: Storage,
@@ -182,6 +196,7 @@ def save_document(
         data = {**data, 'source_discovery': discovery}
     if created_by.startswith('agent:') or data.get('authoring'):
         data = review_content(db, org_id, object_id, contract_id, kind, data)
+        data = {**data, 'artifact': artifact_metadata(kind, file_bytes)}
     key = storage.put(file_bytes, file_name, prefix=f"documents/{org_id}")
     doc = Document(
         organization_id=org_id, kind=kind, title=title, number=number, date=doc_date, status="draft",
@@ -396,7 +411,7 @@ def revise_letter(db: Session, storage: Storage, doc: Document, changes: dict[st
                                             else 'user_confirmed' if user_edit else 'needs_review', method='user' if user_edit else 'model'))
     doc.file_key = storage.put(content, doc.file_name or 'Письмо.docx', prefix=f'documents/{doc.organization_id}')
     doc.title = f'Исх. № {data.number}: {data.subject[:200]}'
-    doc.data = {**original, **data.model_dump(mode='json'),
+    doc.data = {**original, **data.model_dump(mode='json'), 'artifact': artifact_metadata(doc.kind, content),
                 'authoring': {**(original.get('authoring') or {}), 'basis': revised_basis},
                 'field_evidence': evidence, 'revisions': previous}
     used = db.info.pop('used_library_form', None)
@@ -424,6 +439,10 @@ def rule_review(db, doc):
 
 
 def approve_document(db: Session, doc: Document, user: User) -> Document:
+    if (doc.data or {}).get('artifact'):
+        from bis.services.storage import get_storage
+
+        checked_bytes(get_storage(), doc)
     if doc.status not in ("draft", "on_approval", "rejected"):
         raise ValueError(f"Документ в статусе «{doc.status}» нельзя утвердить")
     if doc.source == 'generated':

@@ -142,7 +142,8 @@ def contract_amount_answer(ctx, question):
             terms = replacements
         label += f' (договор № {contract.number})'
     if not terms or uncertain:
-        return REVIEW + 'Чтение неполное или нет однозначного прямого условия. Сумма не подтверждена.'
+        excerpts = ''.join('\n' + t.cited(ctx) for t in terms[:5])
+        return REVIEW + 'Нет полного однозначного основания. Сумма не подтверждена.' + excerpts
     if len(terms) != 1:
         return REVIEW + 'Найдены разные основания.\n' + '\n'.join(t.cited(ctx) for t in terms[:5])
     return label + ' — ' + terms[0].cited(ctx)

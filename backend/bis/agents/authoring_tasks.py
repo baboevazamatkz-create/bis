@@ -206,7 +206,15 @@ def verified_document(ctx, reference, task):
         if scope and scope.object_id is not None and doc.object_id is not None and doc.object_id != scope.object_id:
             return None
         assert_document(ctx.db, doc)
-        content = ctx.storage.get(doc.file_key)
+        from bis.services.documents import checked_bytes
+
+        if doc.status in ('cancelled', 'replaced', 'rejected', 'archived'):
+            return None
+        content = checked_bytes(ctx.storage, doc)
+        if (doc.data or {}).get('library_form') or (doc.data or {}).get('executive_run_id'):
+            from bis.services.executive_pipeline import validate_sources
+
+            validate_sources(ctx.db, ctx.storage, doc)
         if not content:
             return None
         if (doc.file_name or '').lower().endswith('.docx'):
@@ -215,10 +223,18 @@ def verified_document(ctx, reference, task):
             with ZipFile(io.BytesIO(content)) as package:
                 if package.testzip() or 'word/document.xml' not in package.namelist():
                     return None
-            if Word(io.BytesIO(content)).element.body is None:
+            body = Word(io.BytesIO(content)).element.body
+            if body is None:
                 return None
+            text = ' '.join(t.text or '' for t in body.xpath('.//w:t'))
+            if not text.strip() or re.search(r'\b(?:0001-01-01|01[./]01[./]0001)\b', text):
+                return None
+            if doc.kind in EXECUTIVE and not doc.data.get('library_form'):
+                work = ' '.join((doc.data.get('works') or '').split())
+                if not work or work.casefold() not in ' '.join(text.split()).casefold():
+                    return None
         return doc
-    except (AttributeError, ValueError, TypeError, LookupError, OSError, BadZipFile, XMLSyntaxError):
+    except (AttributeError, ValueError, TypeError, LookupError, OSError, BadZipFile, XMLSyntaxError, RuntimeError):
         return None
 
 

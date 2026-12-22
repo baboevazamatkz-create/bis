@@ -173,8 +173,12 @@ def download(doc_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depe
     if not doc.file_key:
         raise HTTPException(404, "У документа нет файла")
     name = doc.file_name or "document"
+    try:
+        content = docsvc.checked_bytes(get_storage(), doc)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     return Response(
-        content=get_storage().get(doc.file_key),
+        content=content,
         media_type=doc.mime or "application/octet-stream",
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"},
     )
@@ -242,7 +246,7 @@ def upload_document(
 ):
     """Регистрация входящего/внешнего документа и (по умолчанию) индексация в базе знаний организации."""
     scope = db.info.get("source_context")
-    if scope and scope.strict:
+    if scope and (scope.strict or scope.object_id):
         if object_id and scope.object_id and object_id != scope.object_id:
             raise HTTPException(409, "Объект загрузки отличается от активного проекта")
         object_id = object_id or scope.object_id
