@@ -8,7 +8,7 @@ from decimal import Decimal
 
 from sqlalchemy import select
 
-from bis.models import Document, KnowledgeChunk, KnowledgeSource
+from bis.models import Document
 from bis.models.facts import BrainInvestigation, FactSnapshot, ProjectFact
 from bis.services import project_facts as ledger
 
@@ -83,37 +83,33 @@ def investigate(ctx, question, object_id=None, *, budget=12, force=False, plan=N
     kinds = plan['source_kinds']
     docs = ctx.db.scalars(ledger.source_documents(ctx, project_id).where(
         Document.kind.in_(kinds) if kinds else False).order_by(Document.created_at, Document.id)).all()
-    texts = defaultdict(list)
-    if docs:
-        rows = ctx.db.execute(select(KnowledgeSource.document_id, KnowledgeChunk.content).join(
-            KnowledgeChunk, KnowledgeChunk.source_id == KnowledgeSource.id).where(
-            KnowledgeSource.organization_id == ctx.org_id, KnowledgeSource.document_id.in_([d.id for d in docs]))
-            .order_by(KnowledgeSource.created_at, KnowledgeSource.id, KnowledgeChunk.ord)).all()
-        for doc_id, content in rows:
-            texts[doc_id].append(content)
-    excluded, candidates = [], []
+    # The indexer invalidates snapshots in the same transaction as index replacement.
+    # Read chunk bodies only for the budgeted candidates, not for every cached document.
+    cache = ledger.cached_snapshots(ctx, docs)
+    wanted = locations(plan['location'])
+    excluded, candidates, already_read, pending = [], [], [], []
     for doc in docs:
-        text = '\n'.join(texts[doc.id])
-        places = locations(doc.title + '\n' + text)
-        if plan['location'] and places and not scope_matches(doc.title + '\n' + text, plan['location']):
-            excluded.append(str(doc.id))
-        else:
-            candidates.append((doc, text))
-    candidates.sort(key=lambda pair: (
-        0 if plan['location'] and scope_matches(pair[0].title, plan['location']) else 1,
-        kinds.index(pair[0].kind) if pair[0].kind in kinds else 99, pair[0].created_at, str(pair[0].id)))
-    cache = ledger.cached_snapshots(ctx, [doc for doc, _ in candidates])
-    already_read = [(doc, text) for doc, text in candidates if not force and ledger.is_current(ctx, doc, cache.get(doc.id), text)]
-    cached_ids = {doc.id for doc, _ in already_read}
-    pending = [(doc, text) for doc, text in candidates if doc.id not in cached_ids]
-    read, unread, partial, failed = [str(d.id) for d, _ in already_read], [], [], []
-    for doc, text in pending[:budget]:
+        snapshot = cache.get(doc.id)
+        current = not force and ledger.is_current(ctx, doc, snapshot)
+        if current:
+            places = locations(doc.title) | set(snapshot.details.get('locations', []))
+            if wanted and places and not wanted <= places:
+                excluded.append(str(doc.id))
+                continue
+        candidates.append(doc)
+        (already_read if current else pending).append(doc)
+    pending.sort(key=lambda doc: (
+        0 if plan['location'] and scope_matches(doc.title, plan['location']) else 1,
+        1 if doc.id in cache and cache[doc.id].state in ('unread', 'partial') else 0,
+        kinds.index(doc.kind) if doc.kind in kinds else 99, doc.created_at, str(doc.id)))
+    read, unread, partial, failed = [str(d.id) for d in already_read], [], [], []
+    for doc in pending[:budget]:
         ctx.check_cancelled()
         if ctx.progress:
             ctx.progress({'type': 'tool', 'tool': 'investigate_project', 'label': 'Сверяю источник: ' + doc.title})
         try:
             with ctx.db.begin_nested():
-                snapshot = ledger.index_document(ctx, doc, text or None, refresh=force)
+                snapshot = ledger.index_document(ctx, doc, refresh=force)
                 read.append(str(doc.id))
                 if snapshot.state == 'unread':
                     unread.append({'id': str(doc.id), 'title': doc.title, 'reason': snapshot.details.get('error')})
@@ -127,6 +123,8 @@ def investigate(ctx, question, object_id=None, *, budget=12, force=False, plan=N
                 and (not plan['work_key'] or c['work_key'] == plan['work_key'])
                 and (not plan['predicates'] or c['predicate'] in plan['predicates'] or c['predicate'] == 'period')]
     stmt = ledger.current_query(ctx, project_id)
+    # An invalidated snapshot outside this pass's budget cannot supply an answer.
+    stmt = stmt.where((FactSnapshot.document_id.is_(None)) | FactSnapshot.document_id.in_(read))
     if plan['predicates']:
         stmt = stmt.where(ProjectFact.predicate.in_(plan['predicates']))
     if plan['category']:

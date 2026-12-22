@@ -337,7 +337,9 @@ def create_run(ctx, body: RunInput):
 
 def read_source(ctx, doc):
     """Recover OCR/vision for a saved but unread source, then persist the recovered index."""
-    if not doc.file_key:
+    from bis.services.document_text import index_withdrawn
+
+    if not doc.file_key or index_withdrawn(ctx.db, doc):
         return ""
     from bis.rag.ingest import ingest_pages
     from bis.services.archive import _pages
@@ -469,7 +471,8 @@ def process_run(ctx, event, progress=None):
     if docs:
         rows = ctx.db.execute(select(KnowledgeSource.document_id, KnowledgeChunk.content, KnowledgeChunk.page).join(
             KnowledgeChunk, KnowledgeChunk.source_id == KnowledgeSource.id).where(
-            KnowledgeSource.organization_id == ctx.org_id, KnowledgeSource.document_id.in_([d.id for d in docs]))
+            KnowledgeSource.organization_id == ctx.org_id, KnowledgeSource.status == 'active',
+            KnowledgeSource.document_id.in_([d.id for d in docs]))
             .order_by(KnowledgeSource.created_at, KnowledgeSource.id, KnowledgeChunk.ord)).all()
         page_texts = defaultdict(list)
         for doc_id, content, page in rows:

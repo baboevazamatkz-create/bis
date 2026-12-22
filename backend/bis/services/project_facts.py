@@ -13,7 +13,7 @@ from bis.models import ConstructionObject, Document, EstimateItem, IntakeEvent, 
 from bis.models.facts import FactConflict, FactDecision, FactSnapshot, ProjectFact
 from bis.services.library_access import SourceContext, bind_context, document_predicate
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 class SourceInProgress(RuntimeError):
     pass
 
@@ -78,6 +78,7 @@ def source_documents(ctx, project_id):
     return select(Document).where(Document.organization_id == ctx.org_id, Document.object_id == project_id,
         Document.kind.in_(DOCUMENT_KINDS), Document.status.notin_(['cancelled', 'replaced', 'rejected']),
         Document.data['executive_run_id'].astext.is_(None),
+        or_(Document.source != 'generated', Document.status.in_(['approved', 'signed', 'registered'])),
         document_predicate(SourceContext(ctx.org_id, project_id, True)))
 
 
@@ -141,7 +142,7 @@ def _publish(ctx, *, project_id, origin_key, fingerprint, text_hash, kind, title
     primary_keys = work_keys(headline) & families
     primary_work = '|'.join(sorted(primary_keys)) if len(primary_keys) == 1 else ''
     single_place = _LOC.search(context_text) if len(all_locations) == 1 else None
-    snap.details = {**snap.details, 'scope_location': single_place[0] if single_place else None, 'scope_work': primary_work}
+    snap.details = {**snap.details, 'locations': sorted(all_locations), 'scope_location': single_place[0] if single_place else None, 'scope_work': primary_work}
     for n, claim in enumerate(claims):
         matches = [p for p in (pages or []) if claim.quote and _contains(p.content, claim.quote)]
         page_numbers = {p.page for p in matches}
@@ -182,7 +183,16 @@ def cached_snapshots(ctx, docs):
     ids = [d.id for d in docs]
     snapshots = ctx.db.scalars(select(FactSnapshot).where(FactSnapshot.organization_id == ctx.org_id,
         FactSnapshot.document_id.in_(ids), FactSnapshot.state.in_(['active', 'partial', 'unread', 'stale']))).all() if ids else []
-    return {s.document_id: s for s in snapshots}
+    from bis.models import KnowledgeSource
+
+    active_ids = defaultdict(list)
+    if snapshots:
+        for doc_id, source_id in ctx.db.execute(select(KnowledgeSource.document_id, KnowledgeSource.id).where(
+                KnowledgeSource.organization_id == ctx.org_id, KnowledgeSource.document_id.in_(ids),
+                KnowledgeSource.status == 'active', KnowledgeSource.chunk_count > 0)):
+            active_ids[doc_id].append(str(source_id))
+    return {s.document_id: s for s in snapshots if s.state != 'active'
+            or sorted(active_ids[s.document_id]) == s.details.get('source_ids', [])}
 
 
 def is_current(ctx, doc, snapshot, text=None):
@@ -193,7 +203,12 @@ def is_current(ctx, doc, snapshot, text=None):
 
 def index_document(ctx, doc, text=None, *, refresh=False, recover=True):
     from bis.services import executive_pipeline as p
-    from bis.services.document_text import document_chunks, document_text
+    from bis.services.document_text import (
+        document_chunks,
+        document_text,
+        extraction_coverage,
+        index_withdrawn,
+    )
 
     if doc.organization_id != ctx.org_id or not doc.object_id or doc.kind not in DOCUMENT_KINDS or (doc.data or {}).get('executive_run_id'):
         raise ValueError('Для реестра нужен исходный документ выбранного проекта')
@@ -203,8 +218,9 @@ def index_document(ctx, doc, text=None, *, refresh=False, recover=True):
     if locked is None:
         raise SourceInProgress('Источник уже разбирается или изменился. Повторите проверку после завершения обработки')
     chunks = document_chunks(ctx.db, doc)
-    text = text if text is not None else document_text(ctx.db, doc, ctx.storage)
-    if not text.strip() and recover:
+    if text is None:
+        text = '\n'.join(c.content for c in chunks) or document_text(ctx.db, doc, ctx.storage)
+    if not text.strip() and recover and not index_withdrawn(ctx.db, doc):
         text = p.read_source(ctx, doc)
         chunks = document_chunks(ctx.db, doc)
     file_hash, error = None, None
@@ -215,7 +231,9 @@ def index_document(ctx, doc, text=None, *, refresh=False, recover=True):
             error = str(exc)
     engine_signature = extractor_signature(ctx)
     text_hash = hashlib.sha256(text.encode()).hexdigest()
-    input_signature = digest([engine_signature, doc.kind, text_hash, file_hash, doc.file_key,
+    reading = extraction_coverage(ctx.db, doc)
+    source_ids = sorted({c.source_id for c in chunks})
+    input_signature = digest([engine_signature, doc.kind, text_hash, file_hash, doc.file_key, reading, source_ids,
         [(c.page, c.content) for c in chunks]])
     marker = (doc.data or {}).get('facts_snapshot_id')
     import uuid
@@ -230,13 +248,13 @@ def index_document(ctx, doc, text=None, *, refresh=False, recover=True):
     else:
         extracted, complete, method = p.source_facts(ctx, doc, text, refresh=refresh, persist=False)
         valid = [f for f in extracted.facts if p.verified_fact(f, text)]
-        complete = complete and len(valid) == len(extracted.facts)
+        complete = complete and len(valid) == len(extracted.facts) and reading['complete'] is not False
         snap = _publish(ctx, project_id=project_id, origin_key='document:' + str(doc.id),
             fingerprint=digest([input_signature, [f.model_dump() for f in valid], complete, method]),
             text_hash=text_hash, kind=doc.kind, title=doc.title, method=method, claims=valid, document=doc,
             file_hash=file_hash, pages=chunks, context_text=text,
             details={'complete': complete, 'input_signature': input_signature, 'extractor_signature': engine_signature, 'chunks': len(chunks),
-                     'pages': sorted({c.page for c in chunks if c.page is not None}), 'claims': len(valid)})
+                     'reading': reading, 'source_ids': source_ids, 'pages': sorted({c.page for c in chunks if c.page is not None}), 'claims': len(valid)})
     doc.data = {**(doc.data or {}), 'facts_snapshot_id': str(snap.id), 'facts_attempt_at': dt.datetime.now(dt.UTC).isoformat()}
     return snap
 

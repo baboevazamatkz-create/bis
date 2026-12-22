@@ -12,8 +12,8 @@ from bis.agents.resolve import obj_row
 from bis.documents.aook import AOOKData
 from bis.documents.aosr import AOSRData
 from bis.documents.common import Party
-from bis.models import Document
-from bis.models.facts import FactDecision
+from bis.models import Document, KnowledgeSource
+from bis.models.facts import FactDecision, FactSnapshot
 from bis.security import has_scope
 from bis.services import documents, exec_docs, project_facts
 from bis.services.executive_pipeline import _LOC, norm
@@ -32,7 +32,16 @@ def _signature(ctx, project_id):
         Document.id, Document.file_key, Document.updated_at, Document.status)
     decisions = select(FactDecision.id).where(FactDecision.organization_id == ctx.org_id,
                                                FactDecision.object_id == project_id)
-    return project_facts.digest([ctx.db.execute(docs.order_by(Document.id)).all(),
+    indexes = select(KnowledgeSource.id, KnowledgeSource.status).where(
+        KnowledgeSource.organization_id == ctx.org_id,
+        KnowledgeSource.document_id.in_(docs.with_only_columns(Document.id)))
+    snapshots = select(FactSnapshot.id, FactSnapshot.state).where(
+        FactSnapshot.organization_id == ctx.org_id, FactSnapshot.object_id == project_id,
+        FactSnapshot.state.in_(['active', 'partial', 'unread', 'stale']))
+    return project_facts.digest([project_facts.extractor_signature(ctx),
+                                 ctx.db.execute(indexes.order_by(KnowledgeSource.id)).all(),
+                                 ctx.db.execute(snapshots.order_by(FactSnapshot.id)).all(),
+                                 ctx.db.execute(docs.order_by(Document.id)).all(),
                                  ctx.db.scalars(decisions.order_by(FactDecision.id)).all()])
 
 
@@ -89,7 +98,11 @@ def _collect(ctx, obj, works, location):
         used = [fact for fact in used if fact['predicate'] not in ('work_start', 'work_end')]
     if any(result['coverage'][key] for key in ('remaining', 'failed', 'truncated_facts')):
         gaps.append(('coverage', 'Часть подходящих источников ещё не проверена'))
-    return {'fields': plan, 'evidence': used, 'gaps': gaps, 'remaining': result['coverage']['remaining']}
+    for key, reason in (('unread', 'Не прочитан'), ('partial', 'Частично прочитан')):
+        for source in result['coverage'][key]:
+            gaps.append(('coverage', reason + ' источник «' + source['title'] + '». Нужна проверка оригинала.'))
+    return {'fields': plan, 'evidence': used, 'gaps': gaps, 'remaining': result['coverage']['remaining'],
+            'investigation_id': result['id'], 'coverage': result['coverage'], 'steps': criteria['steps']}
 
 
 def run(ctx, user_text):
@@ -115,6 +128,7 @@ def run(ctx, user_text):
     consent = PARTIAL.search(raw_work)
     if consent:
         raw_work = raw_work[:consent.start()]
+    raw_work = re.sub(r'\s+по\s+(?:загруженным|имеющимся|исходным)\s+документам[ .,!?]*$', '', raw_work, flags=re.I)
     works = task.get('works') or raw_work.strip(' ,:;.?!')
     if not works or works == request:
         if (user_text != request and not PARTIAL.search(user_text)
