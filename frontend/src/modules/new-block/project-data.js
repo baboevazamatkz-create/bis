@@ -36,12 +36,13 @@ export function sourceOptions(blocks) {
 }
 const rules = {
   object_name: ['object', 'name'], object_address: ['object', 'address'], project_code: ['object', 'code'],
-  developer: [[CLIENT_ROLE], 'name'], technical_customer: [['Технический заказчик', CLIENT_ROLE], 'name'],
+  developer: [[CLIENT_ROLE], 'name'], technical_customer: [['Технический заказчик'], 'name'],
   customer: [[CLIENT_ROLE], 'name'], contractor: [['Подрядчик'], 'name'],
   general_contractor: [['Генподрядчик'], 'name'], subcontractor: [['Субподрядчик'], 'name'],
   builder: [['Генподрядчик', 'Подрядчик'], 'name'], designer: [['Проектировщик'], 'name'],
   construction_control: [['Строительный контроль'], 'name'], author_supervision: [['Авторский надзор'], 'name'],
-  representative_developer: [[CLIENT_ROLE], 'representative'], representative_customer: [['Технический заказчик', CLIENT_ROLE], 'representative'],
+  representative_developer: [[CLIENT_ROLE], 'representative'], representative_customer: [[CLIENT_ROLE], 'representative'],
+  representative_technical_customer: [['Технический заказчик'], 'representative'],
   representative_general_contractor: [['Генподрядчик'], 'representative'], representative_contractor: [['Подрядчик'], 'representative'],
   representative_subcontractor: [['Субподрядчик'], 'representative'], representative_designer: [['Проектировщик'], 'representative'],
 };
@@ -68,8 +69,7 @@ export function suggestSource(slot, blocks) {
   if (!rule && slot.semantic === 'custom' && blocks.some(block => canonicalRole(block.role) === canonicalRole(slot.label?.trim()))) rule = [[canonicalRole(slot.label.trim())], 'name'];
   if (!rule) return null;
   const [target, field] = rule;
-  let candidates = blocks.filter(block => typeof target === 'string' ? block.id === target : target.includes(canonicalRole(block.role)));
-  if (Array.isArray(target) && target[0] === 'Технический заказчик' && candidates.some(block => block.role === 'Технический заказчик')) candidates = candidates.filter(block => block.role === 'Технический заказчик');
+  const candidates = blocks.filter(block => typeof target === 'string' ? block.id === target : target.includes(canonicalRole(block.role)));
   return candidates.length === 1 && sourceValue(candidates[0], field).trim() ? candidates[0].id + '|' + field : null;
 }
 export function applyProject(slots, currentValues, currentBindings, blocks) {
@@ -80,7 +80,7 @@ export function applyProject(slots, currentValues, currentBindings, blocks) {
     let binding = bindings[slot.id];
     if (binding && values[slot.id] && values[slot.id] !== binding.lastValue) { delete bindings[slot.id]; changed = true; continue; }
     if (binding?.key?.endsWith('|contact')) {
-      const field = /^representative_(?:developer|customer|general_contractor|contractor|subcontractor|designer)$/.test(slot.semantic) ? 'representative' : 'representativeName';
+      const field = /^representative_(?:developer|customer|technical_customer|general_contractor|contractor|subcontractor|designer)$/.test(slot.semantic) ? 'representative' : 'representativeName';
       binding = { ...binding, key: binding.key.replace(/contact$/, field) }; bindings[slot.id] = binding; changed = true;
     }
     if (!binding && !values[slot.id]?.trim()) {

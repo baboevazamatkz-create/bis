@@ -14,7 +14,7 @@ from bis.api.schemas import DocumentOut
 from bis.db import get_db
 from bis.models import ConstructionObject, Contract, Document, KnowledgeChunk, KnowledgeSource, User
 from bis.security import has_scope
-from bis.services import project_participants
+from bis.services import participant_import, project_participants
 
 router = APIRouter(prefix='/workspace', tags=['workspace'])
 
@@ -35,6 +35,17 @@ def project_structure(db: Session = Depends(get_db), user: User = Depends(requir
     project = _active_project(db, user)
     return {**project_participants.proposal(db, project),
             'can_edit': has_scope(user.role, 'registry:write'), 'can_edit_organization': has_scope(user.role, 'settings:write')}
+
+
+@router.post('/project-structure/preview')
+def preview_structure(body: participant_import.Scheme, db: Session = Depends(get_db),
+                      user: User = Depends(require('registry:write'))):
+    project = _active_project(db, user)
+    try:
+        return {**participant_import.preview(db, project, body),
+                'can_edit': True, 'can_edit_organization': has_scope(user.role, 'settings:write')}
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @router.put('/project-structure')

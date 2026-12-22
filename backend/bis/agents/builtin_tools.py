@@ -534,8 +534,9 @@ def create_letter_draft(ctx: AgentContext, args: LetterArgs) -> dict:
         raise ValueError('Оригинал договора отозван или недоступен в проекте')
     addressee = args.addressee
     request = (ctx.draft_task or {}).get('request', '')
-    customer_request = bool(re.search(r'заказчик\w*', request, re.I))
-    role = 'developer' if customer_request else args.recipient_role
+    customer_request = bool(re.search(r'заказчик\w*|застройщик\w*', request, re.I))
+    technical = bool(re.search(r'техническ\w*\s+заказчик', request, re.I))
+    role = ('technical_customer' if technical else 'developer') if customer_request else args.recipient_role
     if customer_request:
         args = args.model_copy(update={'recipient_id': None})
         addressee = None
@@ -553,7 +554,7 @@ def create_letter_draft(ctx: AgentContext, args: LetterArgs) -> dict:
         from bis.services.project_participants import registered_parties
 
         options = [p['name'] for p in registered_parties(ctx.db, project)
-                   if p['role'] == 'developer' and p['counterparty_id']]
+                   if p['role'] == role and p['counterparty_id']]
         if len(options) > 1:
             raise ValueError('Уточните заказчика в структуре проекта — ' + ', '.join(options))
     if project and used_card and not contract and card.get('counterparty_id'):

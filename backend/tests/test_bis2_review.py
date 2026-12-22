@@ -134,3 +134,50 @@ def test_model_interprets_goal_program_controls_scope_and_file(client, auth, db,
     assert doc.data['works'] == works and not doc.data.get('work_end')
     replay = _turn(client, auth, 'Пришли файл', pid, result['session_id'])
     assert replay['documents'][0]['id'] == str(doc.id) and len(model.calls) == 1
+
+
+def test_diagram_proposes_distinct_parties_without_signing_authority(client, auth, db, project):
+    from bis.services.project_participants import recipient
+
+    project.code = 'ПР-17'
+    db.commit()
+    url = '/api/workspace/project-structure'
+    headers = {**auth, 'X-BIS-Project': str(project.id)}
+    data = {'format': 'bis-project-v1', 'blocks': [
+        {'id': 'object', 'parent': None, 'name': project.name, 'role': 'Объект', 'code': project.code},
+        {'id': 'client', 'parent': 'object', 'name': 'АО Полюс', 'role': 'Заказчик', 'inn': '7777000004',
+         'representativeName': 'Иванов Иван', 'representativePosition': 'Инженер', 'order_number': 'НЕ ПРИНИМАТЬ'},
+        {'id': 'tech', 'parent': 'client', 'name': 'АО Полюс-Т', 'role': 'Технический заказчик', 'inn': '7777000012'},
+    ]}
+    preview = client.post(url + '/preview', json=data, headers=headers)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()['added'] == 2
+    db.expire_all()
+    assert project.developer_id is None
+    confirmed = client.put(url, json=preview.json(), headers=headers)
+    assert confirmed.status_code == 200, confirmed.text
+    db.expire_all()
+    assert recipient(db, project, role='developer')['name'] == 'АО Полюс'
+    tech = recipient(db, project, role='technical_customer')
+    assert tech['name'] == 'АО Полюс-Т' and tech['diagram']['parent'] == 'client'
+    assert not object_participants(db, project.organization_id, project.id, for_act=True)['representatives']
+    person = next(p for p in confirmed.json()['people'] if p.get('full_name') == 'Иванов Иван')
+    assert person['position'] == 'Инженер' and not person.get('order_number')
+    assert client.post(url + '/preview', json=data, headers=headers).json()['added'] == 0
+    data['blocks'][0]['code'] = 'ПР-18'
+    assert client.post(url + '/preview', json=data, headers=headers).status_code == 422
+
+
+def test_diagram_rejects_cycles_and_unidentified_entities(client, auth, db, project):
+    project.code = 'ПР-27'
+    db.commit()
+    url = '/api/workspace/project-structure/preview'
+    headers = {**auth, 'X-BIS-Project': str(project.id)}
+    data = {'format': 'bis-project-v1', 'blocks': [
+        {'id': 'object', 'parent': None, 'name': project.name, 'role': 'Объект', 'code': project.code},
+        {'id': 'p', 'parent': 'p', 'name': 'АО Одинаковое', 'role': 'Заказчик'},
+    ]}
+    assert client.post(url, json=data, headers=headers).status_code == 422
+    data['blocks'][1]['parent'] = 'object'
+    response = client.post(url, json=data, headers=headers)
+    assert response.json()['added'] == 0 and response.json()['warnings']

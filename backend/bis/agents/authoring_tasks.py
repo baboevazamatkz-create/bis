@@ -84,7 +84,9 @@ def prepare(ctx, user_text, previous, rows, form_version_id=None):
     same_request = bool(state and ' '.join(user_text.casefold().split()) == ' '.join(state['request'].casefold().split()))
     continuing_edit = bool(state and state.get('status') == 'created' and EDIT.search(user_text))
     followup = bool(same_request or AFFIRM.fullmatch(user_text.strip()) or user_text.strip(' .!?').casefold() == 'пришли'
-                    or consent or (CONTINUE.search(user_text.strip()) and '?' not in user_text) or continuing_edit)
+                    or consent or (CONTINUE.search(user_text.strip()) and
+                                   ('?' not in user_text or state.get('status') in ('created', 'artifact_unavailable')))
+                      or continuing_edit)
     if kind and not same_request and not continuing_edit:
         from bis.agents.goals import new_task
 
@@ -123,6 +125,10 @@ def prepare(ctx, user_text, previous, rows, form_version_id=None):
         state['status'] = 'artifact_unavailable'
         return user_text, AgentResult(text='Ранее сохранённый файл сейчас недоступен. Для создания нового черновика поставьте новое поручение.',
                                      agent=ctx.agent_name, provider='artifact_ledger', model='unavailable')
+    if continuing_edit and state.get('document_ids') and state['kind'] in EXECUTIVE:
+        refs = [draft_reference(doc) for ref in state['document_ids'] if (doc := verified_document(ctx, ref, state))]
+        return user_text, AgentResult(text='Автоматическая правка полей этого акта пока недоступна. Файл не менялся.',
+                                     agent=ctx.agent_name, documents=refs, provider='artifact_ledger', model='stored-file')
     if continuing_edit and state.get('document_ids'):
         return (user_text + '\nИзмени существующий черновик ' + ', '.join(state['document_ids']) +
                 ' через инструмент правки; не создавай второй документ.'), None
@@ -320,7 +326,8 @@ def finalize(ctx, result, effective_request):
             if ref['kind'] != 'letter':
                 continue
             labels = {'signer': 'подписант', 'signer_name': 'подписант', 'signer_position': 'должность',
-                      'addressee': 'адресат', 'contract': 'договор'}
+                      'addressee': 'адресат', 'contract': 'договор', 'contract_end': 'срок по договору',
+                      'change_basis': 'основание переноса', 'new_deadline': 'предлагаемый срок'}
             gaps = [labels[row['field']] for row in ref['field_evidence']
                     if row['field'] in labels and row['status'] in ('missing', 'conflict', 'needs_authority_review', 'needs_review')]
             if gaps:
