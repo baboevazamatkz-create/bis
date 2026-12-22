@@ -72,3 +72,22 @@ def test_sparse_page_blocks_otherwise_matching_drawing(client, auth, db, project
     db.commit()
     doc = saved(db, _turn(client, auth, DRAFT, str(project.id)))
     assert not doc.data['project_docs'] and doc.data['reading_coverage']['partial']
+
+
+@pytest.mark.parametrize('body', [
+    'Армирование стены.\nШифр РД: КЖ-25, лист 4. См. также армирование плиты.',
+    'Армирование плиты.\nШифр РД: КЖ-25, лист 5.\nЛист 5 отменён.',
+    'Лист аннулирован.\nАрмирование плиты.\nШифр РД: КЖ-25, лист 7.',
+    'Армирование плиты.\nШифр РД: КЖ-25, лист 5.\nАрмирование стены.\nШифр РД: КЖ-25, лист 5.',
+])
+def test_mentions_withdrawals_and_repeated_labels_are_not_unique_bindings(client, auth, db, project, body):
+    register(db, project, 'project_doc', 'Армирование плиты', 'Рабочая документация\n' + body)
+    doc = saved(db, _turn(client, auth, DRAFT, str(project.id)))
+    assert not doc.data['reading_coverage']['partial'] and not doc.data['project_docs']
+
+
+def test_direct_work_and_reference_on_one_line(client, auth, db, project):
+    register(db, project, 'project_doc', 'КЖ-56',
+             'Рабочая документация\nВид работ: Армирование плиты; Шифр РД: КЖ-56, лист 3.')
+    doc = saved(db, _turn(client, auth, DRAFT, str(project.id)))
+    assert doc.data['project_docs'] == 'КЖ-56, лист 3.'

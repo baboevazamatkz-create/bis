@@ -50,6 +50,12 @@ def _matches(works, text):
     return bool(words) and all(re.search(r'\b' + re.escape(word), norm(text)) for word in words)
 
 
+_REFERENCE = re.compile(r'^(?:шифр\s+)?рд\s*:', re.I)
+_WITHDRAWN = re.compile(
+    r'\b(?:отмен\w*|замен[её]н\w*|аннулир\w*|утратил\w*|исключ[её]н\w*|недействител\w*|'
+    r'не\s+(?:примен\w*|использ\w*|действ\w*|предусмотр\w*))\b', re.I)
+
+
 def _drawing_context(ctx, project_id, facts, works):
     """Read only the chunks that supplied drawing references, in one scoped query."""
     ids = [f['id'] for f in facts if f['predicate'] == 'project_ref' and f['document_id']]
@@ -67,14 +73,23 @@ def _drawing_context(ctx, project_id, facts, works):
     for identifier, quote, content in ctx.db.execute(stmt):
         lines = content.splitlines()
         positions = [i for i, line in enumerate(lines) if line.strip() == quote.strip()]
-        if len(positions) != 1 or positions[0] == 0:
+        if len(positions) != 1:
             continue
         i = positions[0]
-        # A neighbouring page, another section or an incidental mention cannot
-        # establish the link. Preserve the two original lines as the evidence.
-        heading = re.sub(r'^(?:вид работ|работ[аы])\s*:\s*', '', norm(lines[i - 1])).rstrip(' .:')
-        if heading == norm(works).rstrip(' .:') and re.match(r'^(?:шифр\s+)?рд\s*:', norm(quote)):
-            matched[str(identifier)] = '\n'.join(lines[i - 1:i + 1])
+        # Use one labelled row or its immediate heading. A mention in the value
+        # or the filename is not evidence for the work to which the sheet belongs.
+        if i and _REFERENCE.match(lines[i].strip()):
+            heading, excerpt = lines[i - 1], '\n'.join(lines[i - 1:i + 1])
+        else:
+            parts = re.split(r'[;|]', lines[i])
+            if len(parts) != 2 or not _REFERENCE.match(parts[1].strip()):
+                continue
+            heading, excerpt = parts[0], lines[i]
+        heading = re.sub(r'^(?:вид работ|работ[аы])\s*:\s*', '', norm(heading)).rstrip(' .:')
+        if heading == norm(works).rstrip(' .:'):
+            # A withdrawal may appear outside the quoted row. Withhold the
+            # reference when the scope of a warning in this chunk is unclear.
+            matched[str(identifier)] = (excerpt, bool(_WITHDRAWN.search(content)))
     return matched
 
 
@@ -98,16 +113,13 @@ def _collect(ctx, obj, works, location):
         if field not in PREDICATES or not fact['document_id']:
             continue
         if field == 'project_ref':
-            if kinds.get(fact['document_id']) != 'project_doc':
+            if kinds.get(fact['document_id']) != 'project_doc' or fact['id'] not in drawing_quotes:
                 continue
-            # A filename alone cannot assign every sheet in a bundle to this work.
-            if fact['id'] in drawing_quotes:
-                fact = {**fact, 'quote': drawing_quotes[fact['id']]}
-            elif not _matches(works, fact['quote']):
-                continue
-            if re.search(r'\b(?:не|отмен\w*|замен[её]н\w*|аннулирован\w*|утратил\w*)\b', fact['quote'], re.I):
+            excerpt, warning = drawing_quotes[fact['id']]
+            if warning:
                 rejected.add(field)
                 continue
+            fact = {**fact, 'quote': excerpt}
         elif not (location and kinds.get(fact['document_id']) == 'work_journal' and fact['category'] == 'actual'
                   and _matches(works, fact['quote'])):
             continue
