@@ -133,17 +133,29 @@ def enforce_reads(state):
     scope = state.session.info.get("source_context")
     if not state.is_select or not scope or state.execution_options.get("library_management"):
         return
+    # Cache the query expressions only within this Session. Never cache access decisions,
+    # query results or a list of allowed IDs. A scope change replaces the whole tuple.
+    key = (scope, bool(state.session.info.get('chat_scope')))
+    cached = state.session.info.get('bis_read_options')
+    if not cached or cached[0] != key:
+        cached = (key, _read_options(*key))
+        state.session.info['bis_read_options'] = cached
+    state.statement = state.statement.options(*cached[1])
+
+
+def _read_options(scope, chat_scope):
     from bis.models.facts import BrainInvestigation, FactConflict, FactDecision, FactSnapshot, ProjectFact
     from bis.models.project_reading import ProjectReading
 
+    options = []
     for model in (FactSnapshot, ProjectFact, FactConflict, FactDecision, BrainInvestigation, ProjectReading):
         predicate = and_(model.organization_id == scope.organization_id,
             model.object_id == scope.object_id if scope.object_id else false())
-        state.statement = state.statement.options(with_loader_criteria(model, predicate, include_aliases=True))
+        options.append(with_loader_criteria(model, predicate, include_aliases=True))
     # A project selection is a boundary even in installations using built-in forms.
     # Unassigned legacy files and global standards remain readable outside strict mode.
-    if not scope.strict and not scope.object_id and not state.session.info.get("chat_scope"):
-        return
+    if not scope.strict and not scope.object_id and not chat_scope:
+        return tuple(options)
     from bis.models import (
         Appointment,
         ChatSession,
@@ -167,7 +179,7 @@ def enforce_reads(state):
         sources = or_(sources, legacy)
     allowed_sources = select(KnowledgeSource.id).where(sources,
                                                      KnowledgeSource.status.notin_(["cancelled", "replaced"]))
-    stmt = state.statement.options(
+    options.extend((
         with_loader_criteria(Document, docs, include_aliases=True),
         with_loader_criteria(KnowledgeSource, sources, include_aliases=True),
         with_loader_criteria(KnowledgeChunk, KnowledgeChunk.source_id.in_(allowed_sources), include_aliases=True),
@@ -176,18 +188,18 @@ def enforce_reads(state):
         with_loader_criteria(ChatSession, and_(ChatSession.organization_id == scope.organization_id,
             ChatSession.object_id == scope.object_id if scope.object_id else ChatSession.object_id.is_(None)), include_aliases=True),
         with_loader_criteria(OrgMemory, and_(OrgMemory.organization_id == scope.organization_id,
-            or_(OrgMemory.object_id.is_(None), OrgMemory.object_id == scope.object_id) if scope.object_id else OrgMemory.object_id.is_(None)), include_aliases=True))
+            or_(OrgMemory.object_id.is_(None), OrgMemory.object_id == scope.object_id) if scope.object_id else OrgMemory.object_id.is_(None)), include_aliases=True)))
     for model in (Contract, Appointment, Task, EstimateItem, ScheduleTask, WorkVolume, MaterialReceipt, MaterialUsage):
         if hasattr(model, "object_id"):
-            stmt = stmt.options(with_loader_criteria(model, and_(model.organization_id == scope.organization_id,
+            options.append(with_loader_criteria(model, and_(model.organization_id == scope.organization_id,
                 model.object_id == scope.object_id if scope.object_id else false()), include_aliases=True))
-    stmt = stmt.options(with_loader_criteria(IntakeEvent, and_(IntakeEvent.organization_id == scope.organization_id,
+    options.append(with_loader_criteria(IntakeEvent, and_(IntakeEvent.organization_id == scope.organization_id,
         or_(IntakeEvent.object_id.is_(None), IntakeEvent.object_id == scope.object_id)
         if scope.object_id else IntakeEvent.object_id.is_(None)), include_aliases=True))
-    stmt = stmt.options(with_loader_criteria(ContractObligation,
+    options.append(with_loader_criteria(ContractObligation,
         ContractObligation.contract_id.in_(select(Contract.id).where(Contract.organization_id == scope.organization_id,
             Contract.object_id == scope.object_id if scope.object_id else false())), include_aliases=True))
-    state.statement = stmt
+    return tuple(options)
 
 
 def assert_document(db, doc):

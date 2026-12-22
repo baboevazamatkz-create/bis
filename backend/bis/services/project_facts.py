@@ -77,7 +77,7 @@ def normalized(predicate, value):
 
 def source_documents(ctx, project_id):
     return select(Document).where(Document.organization_id == ctx.org_id, Document.object_id == project_id,
-        Document.kind.in_(DOCUMENT_KINDS), Document.status.notin_(['cancelled', 'replaced', 'rejected']),
+        Document.kind.in_(DOCUMENT_KINDS), Document.status.notin_(['cancelled', 'replaced', 'rejected', 'archived', 'terminated']),
         Document.data['executive_run_id'].astext.is_(None),
         or_(Document.source != 'generated', Document.status.in_(['approved', 'signed', 'registered'])),
         document_predicate(SourceContext(ctx.org_id, project_id, True)))
@@ -90,8 +90,13 @@ def current_query(ctx, project_id):
     active = select(func.jsonb_agg(aggregate_order_by(KnowledgeSource.id, KnowledgeSource.id))).where(
         KnowledgeSource.document_id == FactSnapshot.document_id, KnowledgeSource.organization_id == ctx.org_id,
         KnowledgeSource.status == 'active', KnowledgeSource.chunk_count > 0).correlate(FactSnapshot).scalar_subquery()
+    # Before version 2 a directly read file could have no index record. Only keep such a
+    # snapshot when no source exists at all. An inactive source must not look like a missing one.
+    unindexed = ~select(KnowledgeSource.id).where(KnowledgeSource.organization_id == ctx.org_id,
+        KnowledgeSource.document_id == FactSnapshot.document_id).correlate(FactSnapshot).exists()
     document_snapshots = select(FactSnapshot.id).join(Document, Document.id == FactSnapshot.document_id).where(
-        FactSnapshot.details['source_ids'] == func.coalesce(active, func.jsonb_build_array()),
+        or_(FactSnapshot.details['source_ids'] == active,
+            unindexed & (func.coalesce(FactSnapshot.details['source_ids'], func.jsonb_build_array()) == func.jsonb_build_array())),
         Document.id.in_(docs), FactSnapshot.file_key.is_not_distinct_from(Document.file_key), FactSnapshot.kind == Document.kind)
     reports = select(IntakeEvent.id).where(IntakeEvent.organization_id == ctx.org_id, IntakeEvent.object_id == project_id)
     volumes = select(FactSnapshot.id).join(WorkVolume, WorkVolume.id == FactSnapshot.work_volume_id).join(
