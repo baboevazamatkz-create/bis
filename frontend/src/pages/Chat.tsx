@@ -22,7 +22,9 @@ interface Agent {
 }
 
 const evidenceField: Record<string, string> = {
-  object: 'Объект', developer: 'Застройщик (Заказчик)', works: 'Работы', project_docs: 'Рабочая документация',
+  builder: 'Подрядчик', designer: 'Проектировщик', performer: 'Исполнитель', next_works: 'Последующие работы',
+  period: 'Период работ', date: 'Дата акта', attachments: 'Приложения', tests: 'Испытания', aosr_refs: 'Акты скрытых работ',
+  permit: 'Разрешение на нагружение', copies: 'Число экземпляров', object: 'Объект', developer: 'Застройщик (Заказчик)', works: 'Работы', project_docs: 'Рабочая документация',
   work_start: 'Начало работ', work_end: 'Окончание работ', materials: 'Материалы', executive_docs: 'Исполнительные документы',
   norms: 'Нормативные основания', representative_builder: 'Представитель подрядчика',
   representative_developer_control: 'Строительный контроль заказчика', representative_performer: 'Исполнитель',
@@ -34,6 +36,9 @@ const evidenceField: Record<string, string> = {
   form: 'Форма', signer: 'Подписант', signer_name: 'Подписант',
   signer_position: 'Должность подписанта', subject: 'Тема', body: 'Текст',
 };
+function fieldLabel(field: string) {
+  return evidenceField[field.replace(/^representatives\./, 'representative_')] ?? field.replace(/_/g, ' ');
+}
 const evidenceSource: Record<string, string> = {
   project_fact: 'факт проекта', organization_card: 'карточка организации', project_card: 'карточка проекта',
   contract_card: 'карточка договора', project_structure: 'структура проекта',
@@ -112,8 +117,8 @@ function Docs({ items, onError }: { items: DocRef[]; onError: (message: string) 
           {d.created && <RuleReview key={JSON.stringify([revisions[d.id]?.claim_checks, revisions[d.id]?.rule_checks])} id={d.id} initial={revisions[d.id]?.rule_checks ?? d.rule_checks}/>}
           {!!(revisions[d.id]?.field_evidence ?? d.field_evidence)?.length && <details className="small"><summary>Использованные данные</summary>
             {(revisions[d.id]?.field_evidence ?? d.field_evidence)?.map((item, i) => <div key={item.field + i}>
-              <strong>{evidenceField[item.field] ?? item.field}</strong>: {Array.isArray(item.value) ? item.value.join(', ') : String(item.value ?? 'не определено')}
-              {' · '}{evidenceSource[item.source.type] ?? item.source.type}{item.source.version ? ` · версия ${item.source.version}` : ''}
+              <strong>{fieldLabel(item.field)}</strong>: {Array.isArray(item.value) ? item.value.join(', ') : String(item.value ?? 'не определено')}
+              {' · '}{evidenceSource[item.source.type] ?? item.source.type}{item.source.version ? ` · версия ${item.source.version.length === 64 ? item.source.version.slice(0, 12) : item.source.version}` : ''}
               {' · '}{item.status === 'user_confirmed' || item.status === 'approved' || item.status === 'registry' || item.status === 'confirmed_authority'
                 ? 'подтверждено' : item.status === 'missing' ? 'нет данных' : item.status === 'conflict' ? 'противоречие' : 'проверьте'}
               {item.source.level && ' · ' + ({project: 'база проекта', organization: 'база организации', knowledge: 'общая база'}[item.source.level] ?? item.source.level)}
@@ -135,7 +140,7 @@ function Docs({ items, onError }: { items: DocRef[]; onError: (message: string) 
                 {row.field === 'contract' ? <strong>Договор № {value?.number} {value?.subject} {value?.end_date}</strong>
                   : row.field === 'obligation' ? <>Договор № {number}, {value?.description} · {value?.due || 'срок не указан'}</>
                   : row.field === 'relation' ? <>Связь документов · {value?.relation} · {Array.isArray(value?.titles) && value.titles.join(' → ')}</>
-                  : <>{evidenceField[row.field] ?? row.field} · {String(row.value)} · {row.entity_type === 'planned' ? 'по проекту' : 'требует проверки'}</>}
+                  : <>{fieldLabel(row.field)} · {String(row.value)} · {row.entity_type === 'planned' ? 'по проекту' : 'требует проверки'}</>}
                 {row.source.fragment && <> · {row.source.fragment}</>}
                 {row.source.page && <> · стр. {row.source.page}</>}
                 {row.conflicts?.map(message => <div key={message}>{message}</div>)}
@@ -492,7 +497,9 @@ export default function Chat({ workspace = "platform" }: { workspace?: "platform
                       {' '}Не прочитано {m.meta.workflow.coverage.unread.length}, частично {m.meta.workflow.coverage.partial.length},
                       {' '}ошибок {m.meta.workflow.coverage.failed.length}.</div>}
                     {m.meta.workflow.verified && <div>Связанных оснований в полях {m.meta.workflow.evidence}</div>}
-                    {!!m.meta.workflow.missing.length && <div>Уточнить — {m.meta.workflow.missing.map(field => evidenceField[field] ?? field).join(', ')}</div>}
+                    {!!m.meta.workflow.missing.length && <details><summary>Поля для проверки · {m.meta.workflow.missing.length}</summary>
+                      {m.meta.workflow.missing.map(field => <div key={field}>{fieldLabel(field)}</div>)}
+                    </details>}
                   </div>}
                   <Claims rows={m.meta?.claim_checks}/>
                   <Docs items={m.meta?.documents ?? []} onError={setError} />

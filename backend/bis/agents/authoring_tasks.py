@@ -23,7 +23,24 @@ ORGANIZATION_FORM = re.compile(r'\bпо\s+(?:(?:нашей|нашему|утве
 CUSTOMER = re.compile(r'\bзаказчик(?:у|а|ом|е|ам|ов|ами|ах)?\b', re.I)
 
 
+INCOMING = re.compile(r'^\s*(?:пожалуйста,?\s+)?(?:обработай(?:те)?|зарегистрируй(?:те)?)\s+входящ\w*\s+письм', re.I)
+
+
+def read_only(text):
+    # Neither a quoted imperative nor a request for advice grants permission to write.
+    if '?' in text or DECLINE.search(text):
+        return True
+    action = ASK_ACT.search(text)
+    if action:
+        lead = text[:action.start()].strip()
+        if lead and not re.fullmatch(r'(?:(?:пожалуйста|бис|bis|да|теперь|тогда|срочно|прошу)[,!. ]*)+', lead, re.I):
+            return True
+    return False
+
+
 def intent(text):
+    if read_only(text) or INCOMING.match(text):
+        return None
     if re.search(r'\bответь\s+на\s+(?:письмо|претензию)\b', text, re.I):
         return 'letter'
     if not requests_write(text):
@@ -82,7 +99,8 @@ def prepare(ctx, user_text, previous, rows, form_version_id=None):
                    and not re.search(r'\bне\s+(?:надо|нужно|созда|дела|оформ)', user_text, re.I)
                    and (kind or re.match(r'^\s*(?:да\b|сделай|создай|подготовь|оформи|составь|оставь|допускаю|согласен|продолж)', user_text, re.I)))
     same_request = bool(state and ' '.join(user_text.casefold().split()) == ' '.join(state['request'].casefold().split()))
-    continuing_edit = bool(state and state.get('status') == 'created' and EDIT.search(user_text))
+    date_answer = state.get('awaits_date') and re.match(r'\s*(?:дат[ау]\s+)?(?:начал[оа]|окончани[ея])\b', user_text, re.I)
+    continuing_edit = bool(state and state.get('status') == 'created' and (EDIT.search(user_text) or date_answer))
     followup = bool(same_request or AFFIRM.fullmatch(user_text.strip()) or user_text.strip(' .!?').casefold() == 'пришли'
                     or consent or (CONTINUE.search(user_text.strip()) and
                                    ('?' not in user_text or state.get('status') in ('created', 'artifact_unavailable')))
@@ -125,10 +143,14 @@ def prepare(ctx, user_text, previous, rows, form_version_id=None):
         state['status'] = 'artifact_unavailable'
         return user_text, AgentResult(text='Ранее сохранённый файл сейчас недоступен. Для создания нового черновика поставьте новое поручение.',
                                      agent=ctx.agent_name, provider='artifact_ledger', model='unavailable')
+    if continuing_edit and read_only(user_text):
+        ctx.suspended_task = state
+        ctx.draft_task = {}
+        return user_text, None
     if continuing_edit and state.get('document_ids') and state['kind'] in EXECUTIVE:
-        refs = [draft_reference(doc) for ref in state['document_ids'] if (doc := verified_document(ctx, ref, state))]
-        return user_text, AgentResult(text='Автоматическая правка полей этого акта пока недоступна. Файл не менялся.',
-                                     agent=ctx.agent_name, documents=refs, provider='artifact_ledger', model='stored-file')
+        from bis.agents.executive_drafts import revise
+
+        return user_text, revise(ctx, user_text)
     if continuing_edit and state.get('document_ids'):
         return (user_text + '\nИзмени существующий черновик ' + ', '.join(state['document_ids']) +
                 ' через инструмент правки; не создавай второй документ.'), None
@@ -159,8 +181,10 @@ def allowed_writes(task, message):
     """Capabilities are fixed by the original user turn, never by a delegate or retrieved text."""
     from bis.services.executive_pipeline import is_work_report
 
-    if DECLINE.search(message):
+    if read_only(message):
         return frozenset()
+    if INCOMING.match(message):
+        return frozenset({'process_incoming_letter'})
     kind = task.get('kind')
     if kind:
         if task.get('status') == 'created':
@@ -170,7 +194,6 @@ def allowed_writes(task, message):
     explicit = {
         'confirm_volumes': r'подтверд(?:и|ите)\b.*объ[её]м',
         'analyze_contract': r'(?:разбери(?:те)?|проанализируй(?:те)?)\b.*договор.*(?:внес|занес|добав|зарегистрир).*обязательств',
-        'process_incoming_letter': r'(?:обработай(?:те)?|зарегистрируй(?:те)?)\s+входящ\w*\s+письм',
     }
     for name, command in explicit.items():
         if re.match(r'^\s*(?:пожалуйста,?\s+)?' + command, message, re.I):

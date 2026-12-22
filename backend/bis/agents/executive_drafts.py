@@ -188,9 +188,12 @@ def run(ctx, user_text):
     doc.issues = [*(doc.issues or []), {'field': 'completion', 'level': 'error',
                  'message': 'Факт выполнения работ требует проверки.'},
                  *({'field': field, 'level': 'error', 'message': message} for field, message in prepared['gaps'])]
+    from bis.documents.templates import default_template
     from bis.services.source_values import aosr_evidence
 
-    doc.data = {**doc.data, 'authoring_facts': prepared['evidence'],
+    renderer = 'library' if doc.data.get('library_form') else (
+        'organization' if default_template(ctx.db, ctx.org_id, kind) else 'builtin')
+    doc.data = {**doc.data, 'act_renderer': renderer, 'authoring_facts': prepared['evidence'],
                 'investigation_id': prepared['investigation_id'], 'reading_coverage': prepared['coverage'],
                 'field_evidence': aosr_evidence(obj, data, form=doc.data.get('library_form'),
                                                 participants=p, facts=prepared['evidence'])}
@@ -249,3 +252,51 @@ def review_question(ctx, task, message):
         except (ValueError, OSError):
             lines.append('Не удалось подтвердить актуальность оснований или формы. Требуется повторная сборка.')
     return '\n'.join(lines)
+
+
+def revise(ctx, text):
+    """Accept explicit, unambiguous corrections from the user's turn only."""
+    import uuid
+    from datetime import datetime
+
+    from bis.agents.authoring_tasks import draft_reference, verified_document
+
+    task = ctx.draft_task
+
+    def reply(message, doc=None):
+        return AgentResult(text=message, agent=ctx.agent_name, provider='artifact_ledger', model='act-revision',
+                           documents=[draft_reference(doc)] if doc else [])
+
+    if not has_scope(ctx.user.role, 'documents:write') or len(task['document_ids']) != 1:
+        return reply('Для правки нужен один доступный черновик и права на изменение.')
+    ref = task['document_ids'][0]
+    if ctx.selected_document and ctx.selected_document != ref:
+        return reply('Открыт другой документ. Правка не применена.')
+    pattern = (r'\s*(?:(?:исправь|исправьте|измени|измените|поменяй|поменяйте|добавь|добавьте)\s+)?'
+               r'(?:дат[ау]\s+)?(начал[оа]|окончани[ея])(?:\s+работ)?\s*(?:на|—|:|-)?\s*(\d{2}\.\d{2}\.\d{4})[. !]*')
+    matched = re.fullmatch(pattern, text, re.I)
+    if not matched:
+        task['awaits_date'] = bool(re.search('дат', text, re.I))
+        return reply('Акт не изменён. Укажите отдельно дату начала или окончания работ, например «Дата начала работ 15.04.2025».')
+    try:
+        value = datetime.strptime(matched[2], '%d.%m.%Y').date()
+    except ValueError:
+        return reply('Такой календарной даты нет. Акт не изменён.')
+    field = 'work_start' if matched[1].casefold().startswith('начал') else 'work_end'
+    with ctx.db.begin_nested() as transaction:
+        locked = ctx.db.scalar(select(Document).where(Document.organization_id == ctx.org_id,
+            Document.id == uuid.UUID(ref), Document.object_id == uuid.UUID(task['object_id']))
+            .with_for_update().execution_options(populate_existing=True))
+        if not locked or not verified_document(ctx, ref, task):
+            return reply('Исходная версия акта недоступна. Акт не изменён.')
+        try:
+            changed = documents.revise_act_dates(ctx.db, ctx.storage, locked, {field: value}, ctx.user.id)
+            if not verified_document(ctx, ref, task):
+                raise ValueError('Не удалось проверить новую версию файла.')
+        except (ValueError, LookupError, OSError) as exc:
+            transaction.rollback()
+            return reply(f'Акт не изменён. {exc}')
+    task.pop('awaits_date', None)
+    task['missing'] = list(dict.fromkeys(i['field'] for i in locked.issues))
+    return reply('Дата исправлена в том же черновике. Журнал работ не менялся.' if changed
+                 else 'Эта дата уже указана. Сохранён прежний файл.', locked)

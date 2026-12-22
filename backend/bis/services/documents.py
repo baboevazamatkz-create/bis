@@ -80,8 +80,9 @@ def object_participants(db: Session, org_id: uuid.UUID, object_id: uuid.UUID, on
 
     developer = selected_party(Role.developer, obj.developer_id)
     designer = selected_party(Role.designer, obj.designer_id)
-    builder = selected_party(Role.contractor)
-    has_builder = any(p['role'] == Role.contractor and p['name'] for p in parties)
+    builders = [p for p in parties if p['role'] in (Role.contractor, Role.general_contractor) and p['name']]
+    builder = builders[0] if len(builders) == 1 else None
+    has_builder = bool(builders)
     builder_ids = {builder['counterparty_id']} if builder else (set() if has_builder else {None})
     eligible = {
         'developer_control': {developer['counterparty_id']} if developer else set(),
@@ -389,7 +390,7 @@ def revise_letter(db: Session, storage: Storage, doc: Document, changes: dict[st
         object_id=doc.object_id, locked_basis=basis)
     import hashlib
 
-    old_digest = hashlib.sha256(storage.get(doc.file_key)).hexdigest()
+    old_digest = hashlib.sha256(checked_bytes(storage, doc)).hexdigest()
     previous = list(original.get('revisions') or [])
     from datetime import UTC, datetime
 
@@ -488,3 +489,67 @@ def reject_document(db: Session, doc: Document, user: User, reason: str) -> Docu
             content=f"Замечание к документу «{doc.title}»: {reason.strip()}", source=f"document:{doc.id}",
         ))
     return doc
+
+
+def revise_act_dates(db, storage, doc, updates, actor):
+    """Correct the same chat draft. The change is local to the act, not a journal entry."""
+    from bis.documents.aook import AOOKData, render_aook, validate_aook
+    from bis.documents.common import docx_text, fmt_date_long
+    from bis.services.library_forms import render
+    from bis.services.source_values import value_record
+
+    before = doc.data
+    if (doc.status != 'draft' or doc.source != 'generated' or doc.kind not in ('aosr', 'aook')
+            or not before.get('investigation_id') or before.get('executive_run_id')
+            or not updates or not set(updates) <= {'work_start', 'work_end'}):
+        raise ValueError('Изменение допустимо только для дат работ в текущем черновике акта.')
+    original = checked_bytes(storage, doc)
+    schema, validate, builtin = ((AOSRData, validate_aosr, render_aosr) if doc.kind == 'aosr'
+                                  else (AOOKData, validate_aook, render_aook))
+    data = schema.model_validate({**before, **updates})
+    if date.min in updates.values():
+        raise ValueError('Служебная дата не может подтверждать выполнение работы.')
+    if any(day > (doc.date or date.today()) or day > date.today() for day in updates.values()):
+        raise ValueError('Дата выполнения работ позже даты акта или сегодняшнего дня.')
+    if data.work_start and data.work_end and data.work_end < data.work_start:
+        raise ValueError('Окончание работ не может быть раньше начала.')
+    fields = {key: day.isoformat() for key, day in updates.items() if before.get(key) != day.isoformat()}
+    if not fields:
+        return False
+    if any(f['predicate'] in fields for f in before.get('authoring_facts', [])):
+        raise ValueError('Дата взята из источника. Сначала сверьте расхождение с журналом работ.')
+    form = before.get('library_form')
+    if form:
+        try:
+            raw = render(db, storage, doc.organization_id, doc.kind, data, doc.object_id, version_id=form['version_id'])
+            if db.info.get('used_library_form', {}).get('sha256') != form['sha256']:
+                raise ValueError('Изменилась версия исходной формы.')
+        finally:
+            db.info.pop('used_library_form', None)
+    elif before.get('act_renderer') == 'builtin':
+        raw = builtin(data)
+    else:
+        raise ValueError('Нельзя подтвердить исходный шаблон акта. Сохранена прежняя редакция.')
+    text = ' '.join(docx_text(raw).split())
+    if not all(fmt_date_long(day) in text or fmt_date(day) in text or day.isoformat() in text
+               for day in updates.values()):
+        raise ValueError('Форма не отобразила указанную дату.')
+    evidence = [row for row in before.get('field_evidence', []) if row['field'] not in fields]
+    evidence.extend(value_record(field, value, 'document', source_type='user_correction',
+                    status='user_confirmed', method='user', source_id=actor) for field, value in fields.items())
+    history = [*before.get('revisions', []), {'sha256': hashlib.sha256(original).hexdigest(),
+               'actor': f'user:{actor}', 'changed_at': datetime.now(UTC).isoformat(),
+               'changed_fields': sorted(fields), 'previous_values': {k: before.get(k) for k in fields}}]
+    rendered = {**before, **fields, 'artifact': artifact_metadata(doc.kind, raw),
+                'revisions': history, 'field_evidence': evidence}
+    rendered.pop('reviewed_rules', None)
+    doc.data = review_content(db, doc.organization_id, doc.object_id, doc.contract_id, doc.kind, rendered)
+    # Retain engineering and coverage gaps even if both date slots are now filled.
+    old_issues = [i.model_dump() for i in validate(schema.model_validate(before)) if i.field in ('work_start', 'work_end')]
+    doc.issues = [i for i in doc.issues if i not in old_issues] + [
+        i.model_dump() for i in validate(data) if i.field in ('work_start', 'work_end')]
+    doc.file_key = storage.put(raw, doc.file_name, prefix=f'documents/{doc.organization_id}')
+    audit(db, doc.organization_id, actor_type='user', actor=str(actor), action='document.revise',
+          entity_type='document', entity_id=doc.id, details={'changed_fields': sorted(fields)})
+    db.flush()
+    return True

@@ -510,6 +510,7 @@ class LetterArgs(BaseModel):
 
 @tool("create_letter_draft", "Создать черновик исходящего письма на бланке организации.", scopes=("documents:write",))
 def create_letter_draft(ctx: AgentContext, args: LetterArgs) -> dict:
+    from bis.agents.contract_answers import contract_number
     from bis.services.library_access import SourceContext
     from bis.services.project_participants import appointment_current, current_contract_source, recipient
 
@@ -534,6 +535,16 @@ def create_letter_draft(ctx: AgentContext, args: LetterArgs) -> dict:
         raise ValueError('Оригинал договора отозван или недоступен в проекте')
     addressee = args.addressee
     request = (ctx.draft_task or {}).get('request', '')
+    number = contract_number(request)
+    if number:
+        if not project:
+            raise ValueError('Для проверки указанного договора выберите проект.')
+        candidates = ctx.db.scalars(select(Contract).where(Contract.organization_id == ctx.org_id,
+            Contract.object_id == project.id, Contract.status == 'active', current_contract_source(current_scope),
+            Contract.number.ilike(number.replace('_', r'\_'))).limit(2)).all()
+        if len(candidates) != 1 or (contract and contract.id != candidates[0].id):
+            raise ValueError('Проверьте договор № ' + number + '. Однозначная действующая карточка не найдена.')
+        contract = candidates[0]
     customer_request = bool(re.search(r'заказчик\w*|застройщик\w*', request, re.I))
     technical = bool(re.search(r'техническ\w*\s+заказчик', request, re.I))
     role = ('technical_customer' if technical else 'developer') if customer_request else args.recipient_role

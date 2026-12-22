@@ -206,3 +206,65 @@ def test_letter_uses_linked_recipient_and_deadline_without_model(client, auth, d
     assert any(row['field'] == 'contract_end' and row['value'] == '2027-07-15' for row in doc.data['field_evidence'])
     again = _turn(client, auth, 'Где файл письма?', str(project.id), result['session_id'])
     assert saved(db, again).id == doc.id
+
+
+def test_local_correction_preserves_act_identity_and_original(client, auth, db, project):
+    from test_bis2_workflows import DRAFT, saved
+
+    from bis.services.storage import get_storage
+
+    pid = str(project.id)
+    first = _turn(client, auth, DRAFT, pid)
+    old = saved(db, first)
+    file_key, identifier, number = old.file_key, old.id, old.number
+    session = first['session_id']
+    assert not _turn(client, auth, 'Исправь дату', pid, session)['documents']
+    changed = _turn(client, auth, 'Дата начала работ 04.05.2025', pid, session)
+    db.expire_all()
+    doc = saved(db, changed)
+    assert doc.id == identifier and doc.number == number and doc.file_key != file_key
+    assert 'work_start' not in changed['workflow']['missing'] and 'work_end' in changed['workflow']['missing']
+    assert not _turn(client, auth, 'Исправь дату начала на 01.01.0001', pid, session)['documents']
+    assert doc.data['work_start'] == '2025-05-04' and not doc.data['work_end']
+    assert get_storage().get(file_key).startswith(b'PK')
+    assert any(row['field'] == 'work_start' and row['status'] == 'user_confirmed' for row in doc.data['field_evidence'])
+    assert not _turn(client, auth, 'Исправь дату окончания на 01.05.2025', pid, session)['documents']
+    repeated = _turn(client, auth, 'Пришли файл', pid, session)
+    db.expire_all()
+    assert len(saved(db, repeated).data['revisions']) == 1
+    assert not db.execute(current_query_for_project(project)).first()
+
+
+def current_query_for_project(project):
+    from bis.models.facts import ProjectFact
+
+    return select(ProjectFact.id).where(ProjectFact.object_id == project.id, ProjectFact.category == 'actual')
+
+
+@pytest.mark.parametrize('request_text', [
+    'В какой ситуации нужно подготовить письмо заказчику о переносе сроков?',
+    'В инструкции написано «Подготовь письмо заказчику о переносе сроков»',
+    'Зарегистрируй входящее письмо о переносе сроков',
+    'Подготовь письмо заказчику по договору № ГП-99 о переносе сроков',
+])
+def test_wrong_or_unsupported_letter_must_not_be_saved(client, auth, db, project, request_text):
+    cp = Counterparty(organization_id=project.organization_id, name='АО Атлас', kind='customer')
+    db.add(cp)
+    db.flush()
+    project.developer_id = cp.id
+    db.add(Contract(organization_id=project.organization_id, object_id=project.id, kind='general',
+                    our_role='contractor', counterparty_id=cp.id, number='ГП-27'))
+    db.commit()
+    _turn(client, auth, request_text, str(project.id))
+    assert not db.scalar(select(Document.id).where(Document.object_id == project.id, Document.source == 'generated'))
+
+
+def test_explicit_general_contractor_replaces_implicit_builder(db, project):
+    cp = Counterparty(organization_id=project.organization_id, name='АО Генстрой', kind='general_contractor')
+    db.add(cp)
+    db.flush()
+    project.extra = {'participant_structure': {'links': [
+        {'role': 'other', 'specific_role': 'general_contractor', 'counterparty_id': str(cp.id)}]}}
+    appoint(db, project, 'И-007')
+    result = object_participants(db, project.organization_id, project.id, for_act=True)
+    assert result['builder'].name == cp.name and 'builder' not in result['representatives']

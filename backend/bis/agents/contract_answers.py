@@ -65,6 +65,11 @@ def _terms(ctx, doc, pattern):
     return list(found.values()), uncertain
 
 
+def contract_number(request):
+    match = re.search(r'(?:договор\w*|контракт\w*)\s*№\s*([\w/-]+(?:\.[\w/-]+)*)', request, re.I)
+    return match[1] if match else None
+
+
 def contract_amount_answer(ctx, question):
     if not has_scope(ctx.user.role, 'documents:read') or ctx.choices:
         return None
@@ -75,7 +80,7 @@ def contract_amount_answer(ctx, question):
         return None
     scope = ctx.db.info.get('source_context')
     project = scope.object_id if scope else None
-    number = re.search(r'(?:договор\w*|контракт\w*)\s*№\s*([\w/-]+)', question, re.I)
+    number = contract_number(question)
     ref = ctx.selected_document or ctx.focus.get('document')
     if number and project:
         # Explicit reference replaces both inherited pointers, including a sticky selection.
@@ -105,7 +110,7 @@ def contract_amount_answer(ctx, question):
         if doc:
             cards = cards.where(or_(Contract.document_id == doc.id, Contract.id == doc.contract_id))
         if number:
-            cards = cards.where(Contract.number.ilike(number[1].replace('_', r'\_')))
+            cards = cards.where(Contract.number.ilike(number.replace('_', r'\_')))
         options = ctx.db.scalars(cards.order_by(Contract.number, Contract.id).limit(9)).all()
         if len(options) > 1:
             return 'Уточните договор объекта — ' + ', '.join('№ ' + c.number for c in options) + '.'
