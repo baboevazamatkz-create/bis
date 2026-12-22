@@ -26,6 +26,7 @@ from bis.services.library_access import SourceContext, document_predicate, organ
 class Role(StrEnum):
     organization = 'organization'
     developer = 'developer'
+    technical_customer = 'technical_customer'
     contractor = 'contractor'
     subcontractor = 'subcontractor'
     designer = 'designer'
@@ -270,6 +271,11 @@ def _appointments(db, project):
         .order_by(Appointment.id)))
 
 
+def appointment_current(ap, on_date):
+    return (not ap.order_date or ap.order_date <= on_date) and (
+        not ap.valid_from or ap.valid_from <= on_date) and (not ap.valid_to or ap.valid_to >= on_date)
+
+
 def registered_people(db, project, parties, *, on_date=None):
     meta = _meta(project)
     party_keys = {p['counterparty_id']: p['key'] for p in parties if p['counterparty_id']}
@@ -278,7 +284,7 @@ def registered_people(db, project, parties, *, on_date=None):
     for ap in _appointments(db, project):
         if not ap.person or ap.person.organization_id != project.organization_id:
             continue
-        if on_date and ((ap.valid_from and ap.valid_from > on_date) or (ap.valid_to and ap.valid_to < on_date)):
+        if on_date and not appointment_current(ap, on_date):
             continue
         info = meta.get('people', {}).get(str(ap.id), {})
         key = info.get('party_key')

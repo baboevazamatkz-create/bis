@@ -55,9 +55,9 @@ def party_from_counterparty(cp: Counterparty) -> Party:
 
 
 def object_participants(db: Session, org_id: uuid.UUID, object_id: uuid.UUID, on_date: date | None = None,
-                        *, performer_id: uuid.UUID | None = None) -> dict[str, Any]:
+                        *, performer_id: uuid.UUID | None = None, for_act: bool = False) -> dict[str, Any]:
     """Участники объекта и действующие представители по приказам — для заполнения ИД."""
-    from bis.services.project_participants import Role, registered_parties
+    from bis.services.project_participants import Role, appointment_current, registered_parties
 
     obj = db.get(ConstructionObject, object_id)
     if obj is None or obj.organization_id != org_id:
@@ -69,16 +69,32 @@ def object_participants(db: Session, org_id: uuid.UUID, object_id: uuid.UUID, on
     if performer_id and str(performer_id) not in subcontractors:
         raise ValueError("Указанный исполнитель отсутствует среди субподрядчиков проекта")
     candidates = defaultdict(dict)
+    appointments = {}
+    # Contacts are useful in the registry even without a mandate. Do not put them in signature slots.
+    allowed_parties = {
+        'developer_control': {Role.developer, Role.technical_customer},
+        'builder': {Role.contractor}, 'builder_control': {Role.contractor},
+        'designer': {Role.designer}, 'performer': {Role.subcontractor, Role.contractor},
+    }
     others: list[Representative] = []
     performers = set()
     rows = db.scalars(select(Appointment).where(Appointment.organization_id == org_id, Appointment.object_id == object_id)
                       .order_by(Appointment.order_date.desc().nulls_last(), Appointment.id))
     for ap in rows:
-        if (ap.valid_from and ap.valid_from > on_date) or (ap.valid_to and ap.valid_to < on_date):
+        if not appointment_current(ap, on_date):
             continue
         person: Person = ap.person
-        if person.organization_id != org_id or not person.full_name:
+        if not person or person.organization_id != org_id or not person.full_name:
             continue
+        if for_act:
+            if ap.role not in REPRESENTATIVE_ROLES or not (ap.order_number or '').strip():
+                continue
+            parties_for_role = {p['counterparty_id'] for p in parties if p['role'] in allowed_parties[ap.role]}
+            if not parties_for_role and ap.role in ('builder', 'builder_control', 'performer'):
+                parties_for_role.add(None)
+            identity = str(person.counterparty_id) if person.counterparty_id else None
+            if identity not in parties_for_role:
+                continue
         if ap.role == 'performer':
             if performer_id and person.counterparty_id != performer_id:
                 continue
@@ -91,7 +107,8 @@ def object_participants(db: Session, org_id: uuid.UUID, object_id: uuid.UUID, on
         rep = Representative(position=person.position or "", full_name=person.full_name, nrs_id=person.nrs_id,
                              order=order, organization=org_name)
         if ap.role in REPRESENTATIVE_ROLES:
-            candidates[ap.role].setdefault(person.id, rep)
+            candidates[ap.role][ap.id] = rep
+            appointments[ap.id] = ap
         else:
             others.append(rep)
 
@@ -116,6 +133,8 @@ def object_participants(db: Session, org_id: uuid.UUID, object_id: uuid.UUID, on
         "developer": party_for(Role.developer, obj.developer_id),
         "designer": party_for(Role.designer, obj.designer_id),
         "performer": Party.model_validate(performer) if performer else None,
+        **({"appointments": {role: appointments[next(iter(reps))] for role, reps in candidates.items()
+                             if len(reps) == 1}} if for_act else {}),
         "representatives": {role: next(iter(reps.values())) for role, reps in candidates.items() if len(reps) == 1},
         "ambiguous_representative_roles": [role for role, reps in candidates.items() if len(reps) > 1],
         "other_representatives": others,

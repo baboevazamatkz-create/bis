@@ -159,7 +159,7 @@ def run(ctx, user_text):
     fields = prepared['fields']
     if ctx.progress:
         ctx.progress({'label': f'Сохраняю черновик {label}'})
-    p = documents.object_participants(ctx.db, ctx.org_id, obj.id)
+    p = documents.object_participants(ctx.db, ctx.org_id, obj.id, for_act=True)
     data = (AOSRData if kind == 'aosr' else AOOKData)(
         **({'permit': None} if kind == 'aook' else {}),
         object_name=p['object_name'], developer=p['developer'] or Party(name=''), builder=p['builder'],
@@ -188,9 +188,64 @@ def run(ctx, user_text):
     doc.issues = [*(doc.issues or []), {'field': 'completion', 'level': 'error',
                  'message': 'Факт выполнения работ требует проверки.'},
                  *({'field': field, 'level': 'error', 'message': message} for field, message in prepared['gaps'])]
-    doc.data = {**doc.data, 'authoring_facts': prepared['evidence']}
+    from bis.services.source_values import aosr_evidence
+
+    doc.data = {**doc.data, 'authoring_facts': prepared['evidence'],
+                'investigation_id': prepared['investigation_id'], 'reading_coverage': prepared['coverage'],
+                'field_evidence': aosr_evidence(obj, data, form=doc.data.get('library_form'),
+                                                participants=p, facts=prepared['evidence'])}
     task['missing'] = list(dict.fromkeys(issue.get('field') for issue in doc.issues if issue.get('field')))
     task.pop('last_error', None)
     gaps = list(dict.fromkeys(issue['message'] for issue in doc.issues))
     return result(f'Черновик {label} сохранён, файл доступен ниже.\n\n' +
                   '\n'.join('• ' + item for item in gaps[:10]))
+
+
+def review_question(ctx, task, message):
+    """Inspect the active act without granting permission to create or change anything."""
+    from bis.agents.authoring_tasks import verified_document
+    from bis.documents.aosr import REPRESENTATIVE_ROLES
+    from bis.services.executive_pipeline import validate_sources
+
+    if not (task.get('kind') in KINDS and task.get('status') == 'created' and len(task['document_ids']) == 1):
+        return None
+    signers = re.search(r'\bкто\b.*подпис|кто\s+подписант|чьи\s+подписи', message, re.I)
+    gaps = re.search(r'комплектност|чего\s+(?:ещ[её]\s+)?не\s*хватает|что.*не\s*хватает|что.*не\s*доста[её]т', message, re.I)
+    if not (signers or gaps) or not has_scope(ctx.user.role, 'documents:read'):
+        return None
+    if ctx.selected_document and ctx.selected_document not in task['document_ids']:
+        return None
+    doc = verified_document(ctx, task['document_ids'][0], task)
+    if not doc or not doc.object_id:
+        return 'Файл акта недоступен для проверки.'
+    lines = [f'{doc.title}. Проверка по выбранному проекту.']
+    if signers and has_scope(ctx.user.role, 'registry:read'):
+        as_of = doc.date or date.today()
+        parties = documents.object_participants(ctx.db, ctx.org_id, doc.object_id, as_of, for_act=True)
+        lines.append(f'Назначения по реестру на {as_of:%d.%m.%Y}. Сверьте полномочия с оригиналами приказов.')
+        for role, spec in REPRESENTATIVE_ROLES.items():
+            representative = parties['representatives'].get(role)
+            if representative:
+                value = ', '.join(filter(None, [representative.position, representative.full_name,
+                                                representative.organization, representative.order]))
+            elif role in parties['ambiguous_representative_roles']:
+                value = 'несколько действующих назначений, требуется выбор'
+            elif spec['required']:
+                value = 'полномочия не подтверждены'
+            else:
+                continue
+            lines.append(f"• {spec['title']} — {value}")
+        if (doc.data or {}).get('representatives', {}) != {
+                role: person.model_dump() for role, person in parties['representatives'].items()}:
+            lines.append('Состав представителей отличается от черновика. Нужна повторная проверка.')
+    if gaps:
+        lines.append('Проверка ограничена текущим актом и реестром ИД. Непрочитанные документы могут содержать недостающие сведения.')
+        issues = [*(doc.issues or []), *exec_docs.id_registry(ctx.db, ctx.org_id, doc.object_id)['issues']]
+        lines.extend('• ' + text for text in dict.fromkeys(i['message'] for i in issues))
+        if task.get('source_signature') and task['source_signature'] != _signature(ctx, doc.object_id):
+            lines.append('После подготовки акта изменились источники. Сверьте комплект заново.')
+        try:
+            validate_sources(ctx.db, ctx.storage, doc)
+        except (ValueError, OSError):
+            lines.append('Не удалось подтвердить актуальность оснований или формы. Требуется повторная сборка.')
+    return '\n'.join(lines)

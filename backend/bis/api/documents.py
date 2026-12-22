@@ -211,7 +211,7 @@ def check_aosr(body: AOSRArgs, db: Session = Depends(get_db), user: User = Depen
     """Проверка данных АОСР до формирования: участники, представители, замечания."""
     try:
         p = docsvc.object_participants(db, user.organization_id, uuid.UUID(body.object_id), body.act_date,
-                                       performer_id=body.performer_id)
+                                       performer_id=body.performer_id, for_act=True)
     except (LookupError, ValueError) as e:
         raise HTTPException(400, str(e)) from e
     if p["developer"] is None:

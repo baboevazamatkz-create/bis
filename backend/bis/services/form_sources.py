@@ -136,6 +136,8 @@ def _representatives(index, people, roles, by_key):
         if expected and not any(_identity(p) == _identity(party) for p in roles[expected]):
             continue
         order = row['order_number']
+        if not (order or '').strip():
+            continue
         if order:
             order = f"Приказ о назначении № {order}"
             if row['order_date']:

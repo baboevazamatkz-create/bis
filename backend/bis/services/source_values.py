@@ -77,23 +77,40 @@ def letter_evidence(org, project, contract, recipient, data, *, recipient_from_m
     return rows
 
 
-def aosr_evidence(project, data, *, form=None):
+def aosr_evidence(project, data, *, form=None, participants=None, facts=None):
     """Use the same provenance shape for acts, without upgrading unverified work facts."""
     rows = [value_record('object', data.object_name, 'project', source_type='project_card',
                          source_id=project.id, source_version=project.updated_at,
                          status='registry', method='card')]
-    if data.developer:
+    if data.developer and data.developer.name:
         rows.append(value_record('developer', data.developer.name, 'counterparty',
-                                 source_type='project_structure', source_id=project.developer_id,
+                                 source_type='project_structure', source_id=project.developer_id or project.id,
                                  source_version=project.updated_at, status='registry', method='card'))
+    participants = participants or {}
     for role, person in data.representatives.items():
+        assignment = participants.get('appointments', {}).get(role)
         rows.append(value_record('representative_' + role, person.full_name, 'person',
-                                 source_type='appointment', source_version=person.order,
-                                 status='needs_authority_review' if not person.order else 'registry', method='card'))
+                                 source_type='appointment', source_id=assignment.id if assignment else None,
+                                 source_version=assignment.updated_at if assignment else None, fragment=person.order,
+                                 status='registry' if assignment else 'needs_authority_review', method='card'))
+    for role in participants.get('ambiguous_representative_roles', []):
+        rows.append(value_record('representative_' + role, None, 'person', source_type='appointment',
+                                 status='conflict', conflicts=['Несколько действующих назначений'], method='card'))
+    fields = {'project_ref': 'project_docs', 'material': 'materials'}
     for field in ('works', 'project_docs', 'materials', 'executive_docs', 'work_start', 'work_end', 'norms'):
         value = getattr(data, field)
-        rows.append(value_record(field, value.isoformat() if hasattr(value, 'isoformat') else value,
-                                 'document', source_type='draft_request', status='needs_review', method='model'))
+        value = value.isoformat() if hasattr(value, 'isoformat') else value
+        matches = [f for f in facts or [] if fields.get(f['predicate'], f['predicate']) == field]
+        for fact in matches:
+            row = value_record(field, value, fact['category'], source_type='project_fact',
+                               source_id=fact['document_id'], source_version=fact['source_sha256'],
+                               page=fact['page'], fragment=fact['quote'], method=fact['method'], status='needs_review')
+            row['source'].update(fact_id=fact['id'], snapshot_id=fact['snapshot_id'])
+            rows.append(row)
+        if not matches:
+            rows.append(value_record(field, value, 'document', source_type='draft_request' if value else 'unresolved',
+                                     status='needs_review' if value else 'missing',
+                                     method='user' if facts is not None and field == 'works' else 'application'))
     if form:
         rows.append(value_record('form', form['file_name'], 'document', source_type='approved_library_form',
                                  source_id=form['version_id'], source_version=form['sha256'],

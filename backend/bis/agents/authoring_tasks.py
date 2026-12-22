@@ -53,6 +53,14 @@ def prepare(ctx, user_text, previous, rows, form_version_id=None):
     if incompatible_state:
         state = {}
     kind = intent(user_text)
+    if state and not kind and not (DECLINE.search(user_text) or EDIT.search(user_text)):
+        from bis.agents.executive_drafts import review_question
+
+        review = review_question(ctx, state, user_text)
+        if review:
+            ctx.suspended_task = state
+            return user_text, AgentResult(text=review, agent=ctx.agent_name,
+                                         provider='artifact_ledger', model='act-review')
     if DECLINE.search(user_text) and (kind or state):
         ctx.draft_task = {}
         ctx.suspended_task = {}

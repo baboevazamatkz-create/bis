@@ -840,7 +840,7 @@ def process_run(ctx, event, progress=None):
                 LibraryVersion.id.in_(active_versions(source_scope)), LibraryVersion.form_kind == act_kind,
                 LibraryVersion.approved_at.is_not(None))).all()
             gap(gaps, "form_version_id", str(exc), [{"id": str(v.id), "title": name + " / " + path + " / версия " + str(v.revision)} for v, name, path in choices_forms])
-    participants = docsvc.object_participants(ctx.db, ctx.org_id, obj.id, dt.date.fromisoformat(plan["act_date"]))
+    participants = docsvc.object_participants(ctx.db, ctx.org_id, obj.id, dt.date.fromisoformat(plan["act_date"]), for_act=True)
     doc = None
     if participants["developer"] is None:
         gap(gaps, "developer", "У объекта не указан застройщик/технический заказчик. Заполните участника объекта.")
