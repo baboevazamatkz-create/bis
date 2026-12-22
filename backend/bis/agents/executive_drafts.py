@@ -12,8 +12,8 @@ from bis.agents.resolve import obj_row
 from bis.documents.aook import AOOKData
 from bis.documents.aosr import AOSRData
 from bis.documents.common import Party
-from bis.models import Document, KnowledgeSource
-from bis.models.facts import FactDecision, FactSnapshot
+from bis.models import Document, KnowledgeChunk, KnowledgeSource
+from bis.models.facts import FactDecision, FactSnapshot, ProjectFact
 from bis.security import has_scope
 from bis.services import documents, exec_docs, project_facts
 from bis.services.executive_pipeline import _LOC, norm
@@ -38,7 +38,7 @@ def _signature(ctx, project_id):
     snapshots = select(FactSnapshot.id, FactSnapshot.state).where(
         FactSnapshot.organization_id == ctx.org_id, FactSnapshot.object_id == project_id,
         FactSnapshot.state.in_(['active', 'partial', 'unread', 'stale']))
-    return project_facts.digest([project_facts.extractor_signature(ctx),
+    return project_facts.digest(['drawing-context-v1', project_facts.extractor_signature(ctx),
                                  ctx.db.execute(indexes.order_by(KnowledgeSource.id)).all(),
                                  ctx.db.execute(snapshots.order_by(FactSnapshot.id)).all(),
                                  ctx.db.execute(docs.order_by(Document.id)).all(),
@@ -48,6 +48,49 @@ def _signature(ctx, project_id):
 def _matches(works, text):
     words = [word[:max(4, len(word) - 2)] for word in re.findall(r'[а-яёa-z0-9-]{4,}', norm(works))]
     return bool(words) and all(re.search(r'\b' + re.escape(word), norm(text)) for word in words)
+
+
+_REFERENCE = re.compile(r'^(?:шифр\s+)?рд\s*:', re.I)
+_WITHDRAWN = re.compile(
+    r'\b(?:отмен\w*|замен[её]н\w*|аннулир\w*|утратил\w*|исключ[её]н\w*|недействител\w*|'
+    r'не\s+(?:примен\w*|использ\w*|действ\w*|предусмотр\w*))\b', re.I)
+
+
+def _drawing_context(ctx, project_id, facts, works):
+    """Read only the chunks that supplied drawing references, in one scoped query."""
+    ids = [f['id'] for f in facts if f['predicate'] == 'project_ref' and f['document_id']]
+    if not ids:
+        return {}
+    stmt = (project_facts.current_query(ctx, project_id)
+        .join_from(ProjectFact, KnowledgeChunk, ProjectFact.chunk_id == KnowledgeChunk.id)
+        .join_from(KnowledgeChunk, KnowledgeSource, KnowledgeChunk.source_id == KnowledgeSource.id)
+        .where(ProjectFact.id.in_(ids), FactSnapshot.kind == 'project_doc',
+               KnowledgeChunk.organization_id == ctx.org_id, KnowledgeSource.organization_id == ctx.org_id,
+               KnowledgeSource.document_id == FactSnapshot.document_id, KnowledgeSource.status == 'active',
+               KnowledgeChunk.page.is_not_distinct_from(ProjectFact.page))
+        .with_only_columns(ProjectFact.id, ProjectFact.quote, KnowledgeChunk.content))
+    matched = {}
+    for identifier, quote, content in ctx.db.execute(stmt):
+        lines = content.splitlines()
+        positions = [i for i, line in enumerate(lines) if line.strip() == quote.strip()]
+        if len(positions) != 1:
+            continue
+        i = positions[0]
+        # Use one labelled row or its immediate heading. A mention in the value
+        # or the filename is not evidence for the work to which the sheet belongs.
+        if i and _REFERENCE.match(lines[i].strip()):
+            heading, excerpt = lines[i - 1], '\n'.join(lines[i - 1:i + 1])
+        else:
+            parts = re.split(r'[;|]', lines[i])
+            if len(parts) != 2 or not _REFERENCE.match(parts[1].strip()):
+                continue
+            heading, excerpt = parts[0], lines[i]
+        heading = re.sub(r'^(?:вид работ|работ[аы])\s*:\s*', '', norm(heading)).rstrip(' .:')
+        if heading == norm(works).rstrip(' .:'):
+            # A withdrawal may appear outside the quoted row. Withhold the
+            # reference when the scope of a warning in this chunk is unclear.
+            matched[str(identifier)] = (excerpt, bool(_WITHDRAWN.search(content)))
+    return matched
 
 
 def _collect(ctx, obj, works, location):
@@ -63,14 +106,20 @@ def _collect(ctx, obj, works, location):
                                                   Document.object_id == obj.id, Document.id.in_(ids)))}
     conflicting_ids = {fact['id'] for conflict in result['conflicts'] if conflict['state'] == 'open'
                        for fact in conflict['facts']}
+    drawing_quotes = _drawing_context(ctx, obj.id, result['facts'], works)
     rejected, evidence = set(), {}
     for fact in result['facts']:
         field = fact['predicate']
         if field not in PREDICATES or not fact['document_id']:
             continue
         if field == 'project_ref':
-            if kinds.get(fact['document_id']) != 'project_doc' or not _matches(works, fact['source_title'] + ' ' + fact['quote']):
+            if kinds.get(fact['document_id']) != 'project_doc' or fact['id'] not in drawing_quotes:
                 continue
+            excerpt, warning = drawing_quotes[fact['id']]
+            if warning:
+                rejected.add(field)
+                continue
+            fact = {**fact, 'quote': excerpt}
         elif not (location and kinds.get(fact['document_id']) == 'work_journal' and fact['category'] == 'actual'
                   and _matches(works, fact['quote'])):
             continue
