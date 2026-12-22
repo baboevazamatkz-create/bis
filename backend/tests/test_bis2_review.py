@@ -268,3 +268,15 @@ def test_explicit_general_contractor_replaces_implicit_builder(db, project):
     appoint(db, project, 'И-007')
     result = object_participants(db, project.organization_id, project.id, for_act=True)
     assert result['builder'].name == cp.name and 'builder' not in result['representatives']
+
+
+def test_chat_act_does_not_assign_our_company_to_unconfirmed_work(client, auth, db, project, demo):
+    from test_bis2_workflows import DRAFT, saved
+
+    from bis.documents.common import docx_text
+    from bis.services.storage import get_storage
+
+    doc = saved(db, _turn(client, auth, DRAFT, str(project.id)))
+    assert not doc.data['builder']['name'] and not doc.data['performer']['name']
+    assert demo.name not in docx_text(get_storage().get(doc.file_key))
+    assert {'builder', 'performer'} <= {r['field'] for r in doc.data['field_evidence'] if r['status'] == 'missing'}

@@ -126,6 +126,8 @@ def object_participants(db: Session, org_id: uuid.UUID, object_id: uuid.UUID, on
     contractor = Party.model_validate(builder) if builder else (Party(name="") if has_builder else party_from_org(org))
     inferred_performer = next(iter(performers)) if len(performers) == 1 else None
     performer = subcontractors.get(str(performer_id or inferred_performer))
+    party_ids = {role: row['counterparty_id'] or str(org_id) for role, row in (
+        ('developer', developer), ('builder', builder), ('designer', designer), ('performer', performer)) if row}
     return {
         "object": obj,
         "object_name": obj.name + (f", {obj.address}" if obj.address else ""),
@@ -133,7 +135,7 @@ def object_participants(db: Session, org_id: uuid.UUID, object_id: uuid.UUID, on
         "developer": Party.model_validate(developer) if developer else None,
         "designer": Party.model_validate(designer) if designer else None,
         "performer": Party.model_validate(performer) if performer else None,
-        **({"appointments": {role: appointments[next(iter(reps))] for role, reps in candidates.items()
+        **({"party_ids": party_ids, "appointments": {role: appointments[next(iter(reps))] for role, reps in candidates.items()
                              if len(reps) == 1}} if for_act else {}),
         "representatives": {role: next(iter(reps.values())) for role, reps in candidates.items() if len(reps) == 1},
         "ambiguous_representative_roles": [role for role, reps in candidates.items() if len(reps) > 1],

@@ -82,11 +82,19 @@ def aosr_evidence(project, data, *, form=None, participants=None, facts=None):
     rows = [value_record('object', data.object_name, 'project', source_type='project_card',
                          source_id=project.id, source_version=project.updated_at,
                          status='registry', method='card')]
-    if data.developer and data.developer.name:
-        rows.append(value_record('developer', data.developer.name, 'counterparty',
-                                 source_type='project_structure', source_id=project.developer_id or project.id,
-                                 source_version=project.updated_at, status='registry', method='card'))
     participants = participants or {}
+    party_ids = participants.get('party_ids', {})
+    for role in ('developer', 'builder', 'designer', 'performer'):
+        party = getattr(data, role, None)
+        value = party.name if party and party.name else None
+        identifier = party_ids.get(role)
+        if not value and role == 'designer':
+            continue
+        rows.append(value_record(role, value, 'counterparty',
+                                 source_type='project_structure' if identifier else 'unresolved',
+                                 source_id=identifier, source_version=project.updated_at if identifier else None,
+                                 status='missing' if not value else 'registry' if identifier and role != 'performer'
+                                        else 'needs_review', method='card'))
     for role, person in data.representatives.items():
         assignment = participants.get('appointments', {}).get(role)
         rows.append(value_record('representative_' + role, person.full_name, 'person',

@@ -162,8 +162,11 @@ def run(ctx, user_text):
     p = documents.object_participants(ctx.db, ctx.org_id, obj.id, for_act=True)
     data = (AOSRData if kind == 'aosr' else AOOKData)(
         **({'permit': None} if kind == 'aook' else {}),
-        object_name=p['object_name'], developer=p['developer'] or Party(name=''), builder=p['builder'],
-        designer=p['designer'], performer=p['performer'], representatives=p['representatives'],
+        # The legacy renderer defaults an absent performer to the builder. An act request
+        # cannot establish who did the work or whether our organization is the contractor.
+        object_name=p['object_name'], developer=p['developer'] or Party(name=''),
+        builder=p['builder'] if p['party_ids'].get('builder') else Party(name=''),
+        designer=p['designer'], performer=p['performer'] or Party(name=''), representatives=p['representatives'],
         other_representatives=p['other_representatives'], works=works, project_docs=fields.get('project_ref', ''),
         work_start=fields.get('work_start'), work_end=fields.get('work_end'),
         materials=[fields['material']] if fields.get('material') else [],
@@ -185,9 +188,13 @@ def run(ctx, user_text):
     finally:
         ctx.db.info.pop('library_form_id', None)
         ctx.db.info.pop('library_form_format', None)
+    party_gaps = [(role, message) for role, message in (
+        ('developer', 'Уточните застройщика (заказчика) в структуре проекта.'),
+        ('performer', 'Уточните исполнителя этих работ. Подрядчик и исполнитель могут различаться.'))
+        if not p['party_ids'].get(role)]
     doc.issues = [*(doc.issues or []), {'field': 'completion', 'level': 'error',
                  'message': 'Факт выполнения работ требует проверки.'},
-                 *({'field': field, 'level': 'error', 'message': message} for field, message in prepared['gaps'])]
+                 *({'field': field, 'level': 'error', 'message': message} for field, message in [*party_gaps, *prepared['gaps']])]
     from bis.documents.templates import default_template
     from bis.services.source_values import aosr_evidence
 
