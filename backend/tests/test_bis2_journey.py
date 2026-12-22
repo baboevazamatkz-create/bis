@@ -85,3 +85,64 @@ def test_object_to_artifact_journey(client, auth, db, demo, seed):
     print('BIS_JOURNEY', seed, json.dumps(findings, sort_keys=True))
     assert all(findings[key] == 1 for key in ('files_ok', 'amount_ok', 'selection_ok', 'act_source_ok'))
     assert not any(findings[key] for key in ('unnecessary_questions', 'lost_context', 'wrong_project', 'wrong_tenant', 'wrong_writes'))
+
+
+def test_two_organizations_same_names_different_stationery_and_signers(client, auth, db, demo, tmp_path, monkeypatch):
+    import io
+    import os
+    from pathlib import Path
+
+    from docx import Document as Word
+    from test_bis2_workflows import appoint, saved
+    from test_library_docx_authoring import _approve_letter, _upload
+
+    from bis.config import get_settings
+    from bis.models import Counterparty
+
+    monkeypatch.setattr(get_settings(), 'library_roots', [tmp_path])
+    password = secrets.token_urlsafe(20)
+    twin, _ = create_organization(db, name=demo.name, admin_name='Иванов Иван Иванович', inn='7700000022',
+                                  admin_email='twin@example.invalid', admin_password=password)
+    db.commit()
+    records = []
+    for org, headers, label, signer in [(demo, auth, 'СЕВЕР', 'Иванов Пётр Николаевич'),
+            (twin, login(client, 'twin@example.invalid', password), 'ВОСТОК', 'Иванов Алексей Игоревич')]:
+        word = Word()
+        word.sections[0].header.paragraphs[0].text = 'УЧЕБНЫЙ БЛАНК ' + label
+        for field in ('Отправитель', 'Адресат', 'Тема письма', 'Текст письма', 'ФИО подписанта'):
+            word.add_paragraph(field + ': _____')
+        buf = io.BytesIO()
+        word.save(buf)
+        version = _upload(client, headers, 'Бланк.docx', buf.getvalue())
+        _approve_letter(client, headers, version)
+        project = ConstructionObject(organization_id=org.id, name='Хандыга')
+        cp = Counterparty(organization_id=org.id, name='АО Заказчик ' + label, kind='customer')
+        db.add_all([project, cp])
+        db.flush()
+        project.developer_id = cp.id
+        db.add(Contract(organization_id=org.id, object_id=project.id, counterparty_id=cp.id, kind='general',
+                        our_role='contractor', number='ГП-' + label))
+        appointment = appoint(db, project, 'П-' + label, name=signer)
+        appointment.role = 'organization_signer'
+        db.commit()
+        pid = str(project.id)
+        reply = _turn(client, headers, 'Подготовь письмо заказчику по объекту Хандыга о переносе сроков', pid)
+        doc = saved(db, reply)
+        assert doc.data['library_form']['version_id'] == version
+        path = f'/api/documents/{doc.id}/file'
+        raw = client.get(path, headers=headers).content
+        file = Word(io.BytesIO(raw))
+        assert file.sections[0].header.paragraphs[0].text == 'УЧЕБНЫЙ БЛАНК ' + label
+        assert signer in file.element.xml and cp.name in file.element.xml
+        if records:
+            assert 'СЕВЕР' not in file.element.xml and 'Пётр' not in file.element.xml
+            assert client.get(records[0][3], headers=headers).status_code == 404
+        records.append((headers, pid, reply, path, raw))
+
+    headers, pid, reply, path, raw = records[0]
+    repeated = _turn(client, headers, 'Пришли файл', pid, reply['session_id'])
+    assert repeated['documents'][0]['id'] == reply['documents'][0]['id']
+    assert client.get(path, headers=headers).content == raw
+    assert client.get(records[1][3], headers=headers).status_code == 404
+    if destination := os.environ.get('BIS_ACCEPTANCE_ARTIFACT'):
+        Path(destination).write_bytes(raw)
