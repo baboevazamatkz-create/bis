@@ -56,6 +56,14 @@ class LLMError(Exception):
         self.retryable = retryable
 
 
+class ModelAdmissionError(LLMError):
+    """No request left BIS. Never treat this as a provider or credential failure."""
+
+    def __init__(self, message: str, reason: str = "busy"):
+        super().__init__(message, retryable=False)
+        self.reason = reason
+
+
 class LLMProvider(Protocol):
     name: str
     model: str

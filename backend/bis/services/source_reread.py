@@ -9,6 +9,7 @@ import uuid
 from sqlalchemy import delete, select
 
 from bis.models import Document, KnowledgeSource
+from bis.runtime import background_work
 from bis.services.library_sync import connection_lease
 
 
@@ -67,6 +68,7 @@ def process(document_id):
                     db.commit()
 
 
+@background_work()
 def process_many(ids):
     for document_id in ids:
         process(document_id)

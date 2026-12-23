@@ -169,6 +169,7 @@ def _reading_status():
 
     from bis.config import get_settings
     from bis.llm import gateway as gateway_module
+    from bis.runtime import model_load
 
     settings = get_settings()
     try:
@@ -189,7 +190,7 @@ def _reading_status():
     cached_gateway = gateway_module._gateway
     from bis import ocr, voice
 
-    return {'providers': providers, 'model_error': error,
+    return {'providers': providers, 'model_error': error, 'model_load': model_load(),
             'ocr_configured': (settings.ocr_provider == 'tesseract' and ocr.available()) or
                               (settings.ocr_provider == 'yandex' and bool(folder and key)) or
                               (settings.ocr_provider in ('anthropic', 'openai') and bool(selected_config and
@@ -528,6 +529,10 @@ def check_ocr(db: Session = Depends(get_db), user: User = Depends(require('setti
     try:
         text = ocr.recognize(image.getvalue(), 'image/png')
     except ocr.OCRError as exc:
+        from bis.llm.types import ModelAdmissionError
+
+        if isinstance(exc.__cause__, ModelAdmissionError):
+            raise HTTPException(503, str(exc.__cause__), headers={'Retry-After': '5'}) from exc
         raise HTTPException(502, str(exc)) from exc
     if '12345' not in text:
         raise HTTPException(502, 'OCR не прочитал контрольные цифры 12345. Проверьте провайдера распознавания.')

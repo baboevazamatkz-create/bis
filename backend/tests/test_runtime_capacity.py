@@ -86,7 +86,8 @@ def test_initialization_timeout_does_not_spawn_more_clients_or_hold_settings(mon
     assert get_gateway() is replacement
 
 
-def test_model_calls_are_bounded_and_offline_remains_available():
+def test_model_calls_are_bounded_and_offline_remains_available(monkeypatch):
+    monkeypatch.setattr('bis.runtime.INTERACTIVE_WAIT', .01)
     from bis.llm.gateway import LLMGateway
     from bis.llm.providers.offline import OfflineProvider
     from bis.llm.types import LLMError, LLMResponse, Message
@@ -107,7 +108,7 @@ def test_model_calls_are_bounded_and_offline_remains_available():
         try:
             entered.wait(timeout=5)
             for _ in range(20):
-                with pytest.raises(LLMError, match='Модель занята'):
+                with pytest.raises(LLMError, match='Запрос не отправлен'):
                     LLMGateway._call(Blocked(), [], None, 16, False, False)
             assert model_requests.snapshot()['active'] == 4
             assert LLMGateway._call(OfflineProvider('offline'), [], None, 16, False, False).provider == 'offline'
@@ -251,14 +252,14 @@ def test_database_pool_exhaustion_returns_503_and_recovers(client, auth):
     assert client.get('/api/auth/me', headers=auth).status_code == 200
 
 
-def test_background_models_leave_a_slot_for_interactive_work():
+def test_background_models_leave_two_slots_for_interactive_work():
     from bis.llm.gateway import LLMGateway
     from bis.llm.providers.offline import ScriptedProvider
     from bis.llm.types import LLMResponse, Message
     from bis.runtime import background_work, model_requests
 
     stop = threading.Event()
-    entered = threading.Barrier(4)
+    entered = threading.Barrier(3)
     class Blocked:
         model = 'fixture'
         def complete(self, *args, **kwargs):
@@ -270,11 +271,11 @@ def test_background_models_leave_a_slot_for_interactive_work():
         with background_work():
             return LLMGateway._call(Blocked(), [], None, 16, False, False)
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        futures = [pool.submit(background) for _ in range(3)]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(background) for _ in range(2)]
         try:
             entered.wait(timeout=5)
-            assert model_requests.snapshot()['active'] == 3
+            assert model_requests.snapshot()['active'] == 2
             response = LLMGateway._call(ScriptedProvider(['interactive']), [], None, 16, False, False)
             assert response.message.content == 'interactive'
         finally:

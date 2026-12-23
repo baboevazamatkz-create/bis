@@ -164,10 +164,15 @@ def _anthropic_recognize_pages(data: bytes, mime: str | None) -> list[str]:
 
     from contextvars import copy_context
 
-    from bis.runtime import is_background
+    from bis.runtime import background_model_requests, background_work
 
-    workers = 3 if is_background() else 4
-    with ThreadPoolExecutor(max_workers=min(workers, len(images))) as pool:
+    if len(images) == 1:
+        # The settings probe stays interactive. Background jobs retain their context.
+        return [read(images[0])]
+
+    # Bulk OCR must not fan out into every interactive slot, even on a direct upload.
+    workers = min(background_model_requests.limit, len(images))
+    with background_work(), ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(copy_context().run, read, image) for image in images]
         return [future.result() for future in futures]
 

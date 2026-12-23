@@ -80,6 +80,7 @@ def selfcheck_start(body: SelfCheckIn, user: User = Depends(require("documents:r
     import threading
 
     from bis.db import SessionLocal
+    from bis.runtime import background_work
 
     key = str(user.organization_id)
     if _RUNS.get(key, {}).get("running"):
@@ -87,6 +88,7 @@ def selfcheck_start(body: SelfCheckIn, user: User = Depends(require("documents:r
     state = _RUNS[key] = {"running": True, "done": 0, "total": 0, "error": None}
     user_id, org_id = user.id, user.organization_id
 
+    @background_work()
     def work() -> None:
         from bis.brain import selfcheck
         from bis.models import Organization
