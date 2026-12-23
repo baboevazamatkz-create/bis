@@ -8,7 +8,7 @@ from typing import Any
 
 from bis.llm.extract import parse_json
 from bis.llm.gateway import LLMGateway
-from bis.llm.types import LLMError, Message
+from bis.llm.types import LLMError, Message, ModelAdmissionError
 
 HINTS = [
     ("PermissionDenied", "Нет прав на модель: выдайте сервисному аккаунту ключа роль ai.languageModels.user в каталоге"),
@@ -42,24 +42,32 @@ def check_providers(gateway: LLMGateway, *, task: str | None = None, json_check:
         routes = [task for task, names in gateway.routes.items() if name in names]
         started = time.monotonic()
         try:
-            r = gateway._call(entry.provider, [Message(role="user", content="Ответь одним словом: столица России?")], None, 16, False, False)
+            r = gateway._call(entry.provider, [Message(role="user", content="Ответь одним словом: столица России?")], None, 16, False, False, retired=gateway._retired)
             seconds = round(time.monotonic() - started, 1)
             json_ok = None
             if json_check:
                 try:
                     j = gateway._call(entry.provider, [Message(role="system", content="Отвечай только JSON."),
                                                  Message(role="user", content='Верни {"ok": true}')],
-                                                tools=None, max_tokens=30, json_mode=True, mask=False)
+                                                tools=None, max_tokens=30, json_mode=True, mask=False, retired=gateway._retired)
                     json_ok = parse_json(j.message.content) is not None
+                except ModelAdmissionError:
+                    json_ok = None
                 except LLMError:
                     json_ok = False
             out.append({"provider": name, "model": model, "ok": True, "reply": r.message.content.strip()[:80],
                         "json": json_ok, "seconds": seconds, "routes": routes,
                         "capabilities": list(entry.capabilities)})
+        except ModelAdmissionError as e:
+            out.append({"provider": name, "model": model, "ok": False, "skipped": e.reason, "error": str(e),
+                        "routes": routes, "capabilities": list(entry.capabilities)})
+            break
         except LLMError as e:
             out.append({"provider": name, "model": model, "ok": False, "error": str(e)[:400], "hint": hint_for(str(e)),
                         "routes": routes, "capabilities": list(entry.capabilities)})
     for result in out:
+        if result.get("skipped"):
+            continue
         gateway.health[result['provider']] = {
             'provider': result['provider'], 'ok': result['ok'],
             'error': result.get('error'), 'checked_at': dt.datetime.now(dt.UTC).isoformat()}

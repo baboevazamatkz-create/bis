@@ -242,8 +242,15 @@ def assemble(body: AssembleIn, db: Session = Depends(get_db), user: User = Depen
 
 @router.post("/ai/models/check")
 def models_check(db: Session = Depends(get_db), user: User = Depends(require("settings:write"))):
+    """Check the current chat route without duplicating a still-running probe."""
     db.close()
-    """Проверить подключение моделей (администратор): отвечает ли каждый провайдер, умеет ли JSON."""
     from bis.llm.check import check_providers
 
-    return {"providers": check_providers(get_gateway(), task='chat', json_check=False)}
+    gateway = get_gateway()
+    if not gateway.check_lock.acquire(blocking=False):
+        raise HTTPException(503, 'Проверка ИИ уже выполняется. Повторный запрос не отправлен.',
+                            headers={'Retry-After': '5'})
+    try:
+        return {"providers": check_providers(gateway, task='chat', json_check=False)}
+    finally:
+        gateway.check_lock.release()

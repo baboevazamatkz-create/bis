@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from bis.api.deps import agent_context, require
 from bis.db import get_db
 from bis.models import Document, IntakeEvent, User
+from bis.runtime import background_work
 from bis.services import executive_pipeline as pipeline
 from bis.services.audit import audit
 
@@ -36,6 +37,7 @@ def owned(db, user, run_id, lock=False):
     return event
 
 
+@background_work()
 def execute(run_id, user_id):
     from bis.db import SessionLocal
 

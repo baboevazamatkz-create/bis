@@ -16,6 +16,7 @@ from bis.models.libraries import LibraryConnection, LibraryFile, LibraryVersion
 from bis.rag.chunking import detect_designation
 from bis.rag.ingest import ingest_pages
 from bis.rag.parsers import UnsupportedFormat
+from bis.runtime import background_work
 from bis.services import archive
 from bis.services.documents import save_document
 from bis.services.source_classification import suggest as suggest_source
@@ -186,6 +187,7 @@ def connection_lease(connection_id):
                 lease.commit()
 
 
+@background_work()
 def execute(connection_id, *, force=False):
     from bis.db import SessionLocal
     from bis.llm.gateway import get_gateway

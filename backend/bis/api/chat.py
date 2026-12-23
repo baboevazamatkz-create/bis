@@ -318,7 +318,7 @@ def chat_stream(body: ChatIn, db: Session = Depends(get_db), user: User = Depend
             log.exception("Ошибка фонового ответа в чате")
             events.put({"type": "error", "detail": f"Не удалось ответить: {e}"})
 
-    from bis.runtime import chat_workers
+    from bis.runtime import cancel_model_wait_when, chat_workers
 
     db.close()  # release authentication session before a potentially minutes-long SSE response
     if not chat_workers.acquire():
@@ -327,7 +327,8 @@ def chat_stream(body: ChatIn, db: Session = Depends(get_db), user: User = Depend
 
     def bounded_work():
         try:
-            work()
+            with cancel_model_wait_when(is_cancelled):
+                work()
         finally:
             chat_workers.release()  # retain capacity until the actual worker ends, even if the browser disconnects
 

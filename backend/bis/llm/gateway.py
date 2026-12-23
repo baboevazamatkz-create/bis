@@ -28,6 +28,7 @@ from bis.llm.types import (
     LLMProvider,
     LLMResponse,
     Message,
+    ModelAdmissionError,
     ToolCall,
     ToolSpec,
 )
@@ -50,6 +51,8 @@ class LLMGateway:
     routes: dict[str, list[str]] = field(default_factory=dict)
     on_usage: Callable[[LLMResponse, str], None] | None = None
     health: dict[str, dict] = field(default_factory=dict)
+    _retired: threading.Event = field(default_factory=threading.Event, repr=False, compare=False)
+    check_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     @classmethod
     def from_settings(cls, settings: Settings) -> LLMGateway:
@@ -123,13 +126,23 @@ class LLMGateway:
                 retryable=False,
             )
         errors: list[str] = []
+        busy: ModelAdmissionError | None = None
         for name, mask in candidates:
             entry = self.entries[name]
+            if busy and getattr(entry.provider, 'model', '') != 'offline':
+                continue
             try:
                 request_messages, request_tools = messages, tools
                 if tools and 'tools' not in entry.capabilities:
                     request_messages, request_tools = self._text_tool_messages(messages, tools), None
-                response = self._call(entry.provider, request_messages, request_tools, max_tokens, json_mode, mask)
+                response = self._call(entry.provider, request_messages, request_tools, max_tokens, json_mode, mask,
+                                      retired=self._retired)
+            except ModelAdmissionError as exc:
+                # Shared capacity: only an explicitly routed offline fallback can still run.
+                if exc.reason != 'busy':
+                    raise
+                busy = exc
+                continue
             except LLMError as e:
                 self.health[name] = {'provider': name, 'ok': False, 'error': str(e)[:400],
                                      'checked_at': dt.datetime.now(dt.UTC).isoformat()}
@@ -145,12 +158,16 @@ class LLMGateway:
 
                 reason = ('Облачная модель настроена, но не ответила на этот запрос. Причина: ' + '; '.join(errors)[:700]) if errors else (
                     'Настроенная модель не выбрана для этой задачи: проверьте маршрут и разрешённый уровень данных.')
+                if busy:
+                    reason = str(busy)
                 reason += '\nИспользован офлайн-режим. Настройки ключа не изменялись.'
                 content = response.message.content.replace(NO_MODEL, '').strip()
                 response.message = replace(response.message, content=reason + ('\n\n' + content if content else ''))
             if self.on_usage:
                 self.on_usage(response, task)
             return response
+        if busy:
+            raise busy
         raise LLMError("Все провайдеры недоступны: " + "; ".join(errors))
 
     @staticmethod
@@ -178,12 +195,12 @@ class LLMGateway:
         return converted
 
     @staticmethod
-    def _call(provider, messages, tools, max_tokens, json_mode, mask):
+    def _call(provider, messages, tools, max_tokens, json_mode, mask, *, retired=None):
         from bis.runtime import model_slot
 
         if getattr(provider, 'model', '') == 'offline':
             return LLMGateway._call_unlimited(provider, messages, tools, max_tokens, json_mode, mask)
-        with model_slot():
+        with model_slot(retired):
             return LLMGateway._call_unlimited(provider, messages, tools, max_tokens, json_mode, mask)
 
     @staticmethod
@@ -291,6 +308,8 @@ def get_gateway() -> LLMGateway:
 def set_gateway(gateway: LLMGateway | None) -> None:
     global _gateway, _gateway_revision, _gateway_build
     with LOCK:
+        if _gateway is not None and _gateway is not gateway:
+            _gateway._retired.set()
         _gateway_revision += 1
         _gateway_build = None
         _gateway = gateway
