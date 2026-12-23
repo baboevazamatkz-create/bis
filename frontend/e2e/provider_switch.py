@@ -12,7 +12,8 @@ async def main():
         page = await browser.new_page()
         errors, saved = [], []
         page.on('pageerror', lambda error: errors.append(str(error)))
-        status = dict(selected_provider='yandexgpt', selected_model='gpt://fixture/yandexgpt/latest',
+        status = dict(model_load=dict(active=4, limit=4, waiting=1, background_limit=2),
+                      selected_provider='yandexgpt', selected_model='gpt://fixture/yandexgpt/latest',
                       selected_base_url='https://llm.api.cloud.yandex.net/v1', providers=[], model_error=None,
                       text_configured=True, ocr_configured=True, ocr_provider='yandex', vision_configured=False,
                       folder_id='fixture', local_setup_available=True, provider_key_configured=True,
@@ -41,13 +42,19 @@ async def main():
                     status.update(selected_provider='openai', selected_model=body['model'], ocr_provider='openai', vision_configured=True)
                 data = {'saved': True, 'configuration': dict(status)}
             elif path == '/ai/models/check':
-                data = {'providers': [{'provider': status['selected_provider'], 'ok': True, 'reply': 'Москва'}]}
+                if status['model_load']['waiting']:
+                    data = {'providers': [{'provider': status['selected_provider'], 'ok': False,
+                                           'skipped': 'busy', 'error': 'Запрос не отправлен.'}]}
+                    status['model_load'].update(active=2, waiting=0)
+                else:
+                    data = {'providers': [{'provider': status['selected_provider'], 'ok': True, 'reply': 'Москва'}]}
             await route.fulfill(json=data)
 
         await page.route('**/api/**', api)
         await page.goto(os.environ.get('BIS_UI_URL', 'http://127.0.0.1:5178') + '/#/id/libraries')
         await page.get_by_text('ИИ и качество чтения', exact=True).click()
         await page.get_by_role('button', name='Выбрать языковую модель', exact=True).click()
+        await expect(page.get_by_text('занято 4 из 4 · в очереди 1', exact=False)).to_be_visible()
         await expect(page.locator('#ai-model')).to_have_value('yandexgpt/latest')
         await page.locator('#ai-provider-key').fill('sk-ant-fixture-browser-key')
         await expect(page.locator('#ai-provider')).to_have_value('anthropic')
@@ -56,6 +63,12 @@ async def main():
         await page.get_by_role('button', name='Подключить Claude', exact=True).click()
         await expect(page.get_by_text('OCR: Claude Vision', exact=False)).to_be_visible()
         await page.get_by_role('button', name='Проверить ИИ', exact=True).click()
+        skipped = page.get_by_text('anthropic-claude: Проверка не выполнена', exact=True)
+        await expect(skipped).to_be_visible()
+        await expect(page.get_by_text('Ошибка подключения', exact=False)).to_have_count(0)
+        await expect(page.get_by_text('занято 2 из 4 · в очереди 0', exact=False)).to_be_visible()
+        await page.get_by_role('button', name='Проверить ИИ', exact=True).click()
+        await expect(skipped).to_have_count(0)
         await expect(page.get_by_text('anthropic-claude: Ответ получен', exact=True)).to_be_visible()
         await page.get_by_role('button', name='Выбрать языковую модель', exact=True).click()
         await page.locator('#ai-provider-key').fill('sk-fixture-old-style-key')
@@ -70,7 +83,7 @@ async def main():
         await page.get_by_text('ИИ и качество чтения', exact=True).click()
         await expect(page.get_by_text('Текущая языковая модель: openai', exact=False)).to_be_visible()
         assert len(saved) == 2 and not errors, errors
-        print('PASS: provider edits survive polling; typed key survives selection; Claude switches to OpenAI; confirmed state persists on reload.')
+        print('PASS: local queue clears and probe recovers without key re-entry; provider edits survive polling; typed key survives selection; Claude switches to OpenAI; confirmed state persists on reload.')
         await browser.close()
 
 
